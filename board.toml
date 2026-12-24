@@ -93,6 +93,7 @@ kernel_args = [
   "-v",
   "serial=3",
   "debug=0x14e",
+  "window-auto=0",
   "aks=1",
   "aks-sls=3",
   "aks-data-identity=2",

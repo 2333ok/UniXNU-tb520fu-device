@@ -40,9 +40,9 @@ gMemoryDescriptor[] = {
   {"FV_Region",           0xA7AD9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
   {"UEFI_RESV",           0xA7ED9000, 0x00127000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
 
-  // Kernel & DXE heap (note live DT hwfence-shmem starts at 0xD4E23000)
+  // Kernel & DXE heap (stop before rmtfs 0xD3000000 and hwfence-shmem 0xD4E23000)
   {"RAM_Low1",            0xA8000000, 0x10000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-  {"DXE_Heap",            0xB8000000, 0x1BA00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+  {"DXE_Heap",            0xB8000000, 0x1B000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
   {"Hwfence_Shmem",       0xD4E23000, 0x002DD000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
   {"Display_Reserved",    0xD5100000, 0x02B00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
   {"TZ_Merged",           0xD8000000, 0x00800000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
@@ -53,8 +53,9 @@ gMemoryDescriptor[] = {
   // Live DT /memory Bank 1 (12 GiB SKU, verified on HA2437CC)
   {"RAM_Mid0",            0x880000000, 0x02F900000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
   {"RAM_Mid1",            0x8B0000000, 0x00A300000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
-  // Contiguous 9 GiB run: 0x8C0000000..0xB00000000 (3 GiB + 6 GiB)
-  {"RAM_High",            0x8C0000000, 0x240000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
+  // Top bank-1 firmware reservations start at 0xAEFA60000 on TB520FU;
+  // cap RAM_High cleanly at 0xAE0000000 (8.5 GiB) to stay clear during DarwinFlush/XNU.
+  {"RAM_High",            0x8C0000000, 0x220000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
 
   // Other Memory Regions
   {"IMEM_Base",           0x14680000, 0x0002A000, NoHob,  MMAP_IO, INITIALIZED, Conv,   NS_DEVICE},
