@@ -94,6 +94,7 @@ kernel_args = [
   "vc-text=1",
   "serial=3",
   "debug=0x14e",
+  "smp=1",
   "window-auto=0",
   "use_contiguous_hint=0",
   "kc-segment-release=0",
