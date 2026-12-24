@@ -1,0 +1,11 @@
+build/
+out/
+local.toml
+*.log
+*.tmp
+*.bak
+*.orig
+*.rej
+__pycache__/
+*.pyc
+.DS_Store

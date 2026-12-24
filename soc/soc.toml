@@ -1,0 +1,6 @@
+schema_version = 2
+
+[soc]
+name = "sm8650"
+codename = "pineapple"
+description = "Minimal SM8650 capability identity for TB520FU (lapis)"

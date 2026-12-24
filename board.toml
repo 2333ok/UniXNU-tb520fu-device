@@ -1,0 +1,85 @@
+schema_version = 2
+
+[board]
+name = "tb520fu"
+soc = "SM8650"
+soc_source = "sm8650"
+os_profile = "macos-27.3-26C5035r"
+kit = "tb520fu"
+description = "Lenovo TB520FU (lapis, SM8650): clean Format 2 macOS 27.3 bring-up"
+example = false
+
+[arch]
+page_size = 16384
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "SoftwareAES",
+  "XnuPrelink",
+  "DarwinBoot",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+]
+
+[kernel]
+defconfig = "tb520fu_macos_defconfig"
+config_fragments = ["arch:configs/common.config", "os:configs/macos.config"]
+patch_series = [
+  "arch:patches/xnu/series",
+  "os:patches/xnu/series",
+  "device:patches/xnu/series",
+]
+
+[package.defconfig]
+"macos-27.3-26C5035r" = "tb520fu_macos_defconfig"
+
+# Verified on live device HA2437CC (sda16, 4096-byte logical sectors):
+#   /sys/class/block/sda16: start=47779136, size=439300760 (512-byte units)
+#   4 KiB LBA: first_lba=5972392, last_lba=60884986 (54,912,595 sectors = ~209.48 GiB)
+[userdata]
+first_lba = 5972392
+last_lba = 60884986
+lba_bytes = 4096
+
+[payload]
+volume = "TB520FU"
+size_mib = 192
+loader = "firmware"
+title = "UniXNU TB520FU"
+kernel_args = [
+  "-v",
+  "serial=3",
+  "debug=0x14e",
+  "aks=1",
+  "aks-sls=3",
+  "aks-data-identity=2",
+  "data-persist=2",
+  "timebase-hz=24000000",
+]
+
+[payload.runtime]
+target = "macos27"
+build = "26C5035r"
+gpu_backend = "native"
+
+[adt.chosen.bytes]
+# Empty valid v2 SCfg header avoids 5s synchronous MobileGestalt wait.
+syscfg-v2-data = "676643531800000018000000000002000000000000000000"
+
+[adt.product.string]
+artwork-display-gamut = "sRGB"
+ideal-screen-colorspace = "sRGB"
+product-soc-name = "Qualcomm Snapdragon 8 Gen 3"
+
+[adt.product.u32]
+# TB520FU panel has no display notch.
+partially-occluded-display = 0
+
+[payload.adt]
+chip_id = "0x6050"
+unique_chip_id = "required"
+owned_memory_size = "0x180000000"
+owned_memory_excluded_ranges = 64
+owned_memory_outside_ranges = 64

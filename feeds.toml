@@ -1,0 +1,15 @@
+[[source]]
+name = "sm8650"
+kind = "soc"
+local = "soc"
+
+[[source]]
+name = "tb520fu"
+kind = "package"
+local = "package"
+
+[[source]]
+name = "ShengUfsPort"
+kind = "refer"
+git = "https://github.com/UniXNU/ShengUfs.git"
+commit = "8f7ea0f20edef952a62233275c2e1ac659f281e2"
