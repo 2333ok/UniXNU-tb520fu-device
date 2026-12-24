@@ -1,0 +1,34 @@
+From: Droid-VM/macOS-DroidVM 6d7a09f175ec942be4f6fb10d6b59dd4edbb063a (via repos/onepluspad-2pro-macos)
+Subject: [PATCH] iokit/DriverKit: rewrite SimpleMemberFunctionCast union fallback to OSMemberFunctionCast
+
+Origin: repos/onepluspad-2pro-macos/kernel/patches/xnu-12377.121.6/droidvm/0007-macOS-target-build-ext_resolver-config-KC-segment-ad.patch
+(only the iokit/DriverKit/Makefile hunk is needed; the other hunks are already
+covered or not applicable to TB520FU).
+
+Portable iig (DriverKit-440) emits a union punning fallback for
+SimpleMemberFunctionCast when __builtin_load_member_function_pointer is absent
+(upstream LLVM 24 does not implement it). On arm64e that preserves the
+member-function pointer PAC discriminator (e.g. 0xa2a5 for
+IOService::StateNotificationItemCreate_Impl) while invoking it as a C handler
+pointer (discriminator 0xbcad), causing an immediate IA PAC failure in
+IOService::_Dispatch (ESR 0x72000000, verified on HA2437CC).
+
+OSMemberFunctionCast calls OSMetaClassBase::_ptmf2ptf(), which authenticates
+the member-function pointer and resigns it to _ptf_t; the cast to cfnty then
+resigns it to the exact handler discriminator (0xbcad) expected at invocation.
+---
+
+diff --git a/iokit/DriverKit/Makefile b/iokit/DriverKit/Makefile
+index d456318..8e1ccc4 100644
+--- a/iokit/DriverKit/Makefile
++++ b/iokit/DriverKit/Makefile
+@@ -60,6 +60,9 @@ $(GENERATED_HEADERS) : \
+ 	%.h : %.iig
+ 	@$(LOG_IIG) "$@"
+ 	$(_v)$(IIG) --def $< --header $@ --impl $(patsubst %.h,%.iig.cpp,$@) --framework-name DriverKit ${OTHER_IIG_FLAGS} -- ${OTHER_IIG_CFLAGS} $(_vstdout)
++	@# port: without Apple clang's __builtin_load_member_function_pointer iig falls back to a union pun, which keeps the member function pointer's
++	@# pointer-auth discriminator and then fails the call through the C function pointer type; OSMemberFunctionCast resigns it correctly
++	$(_v)sed -i 's|^#define SimpleMemberFunctionCast(cfnty, self, func) ({ union.*$$|#define SimpleMemberFunctionCast(cfnty, self, func) OSMemberFunctionCast(cfnty, \&(self), func)|' $(patsubst %.h,%.iig.cpp,$@)
+ 
+ $(GENERATED_IMPL) : $(GENERATED_HEADERS)
+ 
