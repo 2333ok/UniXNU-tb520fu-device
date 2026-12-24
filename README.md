@@ -2,7 +2,7 @@
 
 **Lenovo Yoga Tab Plus / YOGA Pad Pro（TB520FU，代号 `lapis`，SM8650）** 的干净 Format 2 UniXNU 设备仓库（目标系统：`macos-27.3-26C5035r`）。
 
-- **当前阶段**：阶段 0 完成，准备进入阶段 1（最小内核构建与 UEFI 引导）
+- **当前阶段**：阶段 1 进行中 — 最小 `arm64e` XNU 内核 + `XnuPrelink` 预链接与单一干净 `tb520fuPkg` UEFI 均已在主机编译通过，下一步接入 UFS/SourceStorage/GOP 与实机引导验证
 - **当前分支**：`dev`（唯一开发分支；功能实机验证定稿并确认后才合入 `main`）
 - **最近更新**：2026-12-24
 
@@ -19,9 +19,9 @@
 | 0 | 上游依赖与子模块拉取 | `[x]` | `./unixnu fetch` 通过，已锁定 `unixnu.lock` |
 | 0 | 实机硬件与固件提取 | `[x]` | 从 `HA2437CC`（`ZUI_18.5.10.037_ST_260929`）提取实时 `live.dtb`/`live.dts`、GPT 分区几何、未修补 `uefi_b`/`dtbo_b`/`vendor_boot_b`/`xbl_b`；固件 SHA-256 校验 **271/274** 通过（缺 3 个可选 QNN/相机 DSP 库） |
 | 0 | IPSW 与 Apple SDK | `[x]` | `UniversalMac_27.3_26C5035r_Restore.ipsw` 提取 `kernelcache.decompressed` SHA-256 100% 匹配；`Xcode_26.6` 已提取 `MacOSX.sdk` 与 `iPhoneOS.sdk` |
-| 1 | 最小 XNU 内核编译与预链接 | `[ ]` | 待开始 |
-| 1 | UEFI 引导（`tb520fuPkg`） | `[ ]` | 待基于 `UniXNU-tb710fu` / `SteamOS` 建立唯一一份干净 UEFI 目录 |
-| 1 | UFS / APFS 根挂载与进入桌面（GOP） | `[ ]` | 目标先跑通 `2944×1840` 60 Hz 稳态，再开启 120 Hz |
+| 1 | 最小 XNU 内核编译与预链接 | `[x]` | 主机验证通过：`kernel.macho`（136M `arm64e MH_FILESET`，SHA-256 `ac23995e...`） |
+| 1 | UEFI 引导（`tb520fuPkg`） | `[x]` | 主机验证通过：唯一干净 `tb520fuPkg`（`uefi-sheng@66421cb7`），`SILICIUM_UEFI.fd` 精确 `0x300000` B（SHA-256 `80fead9c...`），48 内存区间 0 重叠 |
+| 1 | UFS / APFS 根挂载与进入桌面（GOP） | `[ ]` | 待接入 `SourceStorage` / `ShengUfs`、`GopFramebuffer`、payload 与实机引导验证 |
 | 2 | GPU 加速（Adreno 750 + NativeMetal V2） | `[ ]` | 直接使用上游 `Adreno740` + `NativeMetal`（不复用旧仓库 32 个魔改补丁） |
 | 3 | 背光控制（双 KTZ8866） | `[ ]` | `QUP1_SE6`/`SE7` `0x11`；需独立实现，不与音频耦合 |
 | 3 | 触控与实体键（NT36532 / SPMI） | `[ ]` | 适配天马/BOE 固件与 `1840×2944` 右旋映射 |

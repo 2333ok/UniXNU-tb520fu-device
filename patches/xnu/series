@@ -1,1 +1,5 @@
 # TB520FU XNU patch series (add minimal reviewed patches in order)
+0001-llvm-ptrauth-auth-null.patch
+0002-gate-optional-exit-trace.patch
+0003-gate-owner-auth-and-gpu-addon.patch
+0004-kernel-stack-alignment.patch

@@ -1,0 +1,53 @@
+Subject: [PATCH] tb520fu: gate owner-auth open and gpu-addon stage hooks
+
+Reference: UniXNU-tb710fu patches/xnu/core/0001-tb710fu-gate-owner-authenticated-open.patch.
+Gates the owner-verified authenticated-open fallback and Data gpu-addon stage
+check when their providers (SourceStorage / XNU_OWNER_DATA_MOUNT) are disabled.
+No stub symbol or authorization bypass is added.
+
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -5435,7 +5435,7 @@
+ 	return error;
+ }
+ 
+-#if XNU_TARGET_OS_OSX   /* owner root globals: bsd_init (XNU_OWNER_ROOT_TRUST is passed to bsd_init.o only) */
++#if XNU_TARGET_OS_OSX && defined(XNU_TB520FU_OWNER_AUTH_OPEN) && XNU_TB520FU_OWNER_AUTH_OPEN
+ /*
+  * An authenticated open (openat_authenticated_np, kernelmanagerd realizing a driver extension, among others) asks the file system to
+  * prove the file comes from a sealed volume (FSIOC_AUTH_FS); APFS answers EAUTH for the owner-verified root, which has no Apple seal.
+@@ -5490,7 +5490,7 @@
+ 
+ 	int error = openat_dprotected_internal(vfs_context_current(), uap->path, uap->flags, uap->mode,
+ 	    uap->class, uap->dpflags, uap->fd, uap->authfd, UIO_USERSPACE, retval);
+-#if XNU_TARGET_OS_OSX   /* owner root globals: bsd_init (XNU_OWNER_ROOT_TRUST is passed to bsd_init.o only) */
++#if XNU_TARGET_OS_OSX && defined(XNU_TB520FU_OWNER_AUTH_OPEN) && XNU_TB520FU_OWNER_AUTH_OPEN
+ 	if (error == EAUTH && (uap->dpflags & O_DP_AUTHENTICATE)) {
+ 		error = native_owner_root_authenticated_open(uap, retval);
+ 	}
+diff --git a/security/mac_vfs.c b/security/mac_vfs.c
+--- a/security/mac_vfs.c
++++ b/security/mac_vfs.c
+@@ -94,7 +94,9 @@
+ #include <sys/fcntl.h>
+ #include <sys/stat.h>
+ 
++#if defined(XNU_TB520FU_GPU_ADDON) && XNU_TB520FU_GPU_ADDON
+ extern volatile int native_gpu_addon_stage;
++#endif
+ 
+ /*
+  * The board's Metal plugin lives in /Library/GPUBundles (a firmlink into the
+@@ -242,9 +244,11 @@
+ 	if (bstate == 1 || vp == NULL) {
+ 		return false;
+ 	}
++#if defined(XNU_TB520FU_GPU_ADDON) && XNU_TB520FU_GPU_ADDON
+ 	if (bstate == 2 && native_gpu_addon_stage < 5) {
+ 		return false;
+ 	}
++#endif
+ 	if (allow_dir ? (!vnode_isreg(vp) && !vnode_isdir(vp)) : !vnode_isreg(vp)) {
+ 		return false;
+ 	}
