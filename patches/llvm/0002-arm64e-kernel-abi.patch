@@ -1,0 +1,47 @@
+Subject: [PATCH] llvm/MC: add -arm64e-kernel-abi hidden option for Mach-O 0xc0000002
+
+MachObjectWriter::writeHeader() hardcodes PtrAuthKernelABIVersion = false
+for arm64e, emitting CPU subtype 0x80000002 instead of 0xc0000002 (caps:
+PAK00). DarwinBoot rejects arm64e kernels whose subtype is not 0xc0000002.
+
+No equivalent patch exists in UniXNU, UniXNU-tb710fu, or onepluspad-2pro-macos.
+Add a strictly opt-in hidden flag -arm64e-kernel-abi (default false, leaving
+userspace arm64e objects unchanged at 0x80000002).
+
+Reviewed from UniXNU-tb520fu-old tools/linux/tb520fu/arm64e-kernel-abi.patch
+against LLVM commit 58c46bae21181fb4240cf964461bea738d96d50e.
+---
+--- a/llvm/lib/MC/MachObjectWriter.cpp
++++ b/llvm/lib/MC/MachObjectWriter.cpp
+@@ -13,6 +13,7 @@
+ #include "llvm/MC/MCAsmInfoDarwin.h"
+ #include "llvm/MC/MCAssembler.h"
+ #include "llvm/MC/MCContext.h"
++#include "llvm/Support/CommandLine.h"
+ #include "llvm/MC/MCDirectives.h"
+ #include "llvm/MC/MCExpr.h"
+ #include "llvm/MC/MCMachObjectWriter.h"
+@@ -167,6 +168,10 @@
+   return S.getFragment()->getAtom();
+ }
+ 
++static cl::opt<bool> Arm64eKernelABI(
++    "arm64e-kernel-abi", cl::Hidden,
++    cl::desc("Emit arm64e kernel pointer authentication ABI for Mach-O objects"));
++
+ void MachObjectWriter::writeHeader(MachO::HeaderFileType Type,
+                                    unsigned NumLoadCommands,
+                                    unsigned LoadCommandsSize,
+@@ -190,11 +195,10 @@
+ 
+   // Promote arm64e subtypes to always be ptrauth-ABI-versioned, at version 0.
+   // We never need to emit unversioned binaries.
+-  // And we don't support arbitrary ABI versions (or the kernel flag) yet.
+   if (TargetObjectWriter->getCPUType() == MachO::CPU_TYPE_ARM64 &&
+       Cpusubtype == MachO::CPU_SUBTYPE_ARM64E)
+     Cpusubtype = MachO::CPU_SUBTYPE_ARM64E_WITH_PTRAUTH_VERSION(
+-        /*PtrAuthABIVersion=*/0, /*PtrAuthKernelABIVersion=*/false);
++        /*PtrAuthABIVersion=*/0, /*PtrAuthKernelABIVersion=*/Arm64eKernelABI);
+ 
+   W.write<uint32_t>(Cpusubtype);
+ 
