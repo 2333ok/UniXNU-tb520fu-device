@@ -1,0 +1,44 @@
+From: TB710FU clean board (UniXNU-tb710fu 0008-tb710fu-prelink-overlap-no-hint.patch)
+Subject: [PATCH] Keep overlapping PRELINKTEXT mappings unhinted and guard gap underflow
+
+The MH_FILESET layout nests native __TEXT (0xfffffff00719c000) within outer
+__PRELINK_TEXT (0xfffffff00700c000..0xfffffff007dc4000).
+1) Without PLKDATACONST/PLKTEXTEXEC, `segTEXTB - (segPRELINKTEXTB + segSizePRELINKTEXT)`
+   underflows unsigned long to ~18 EB and passes start > _end into
+   arm_vm_page_granular_prot(). Guard the gap check with `< segTEXTB`.
+2) Initial native __TEXT mapping can set the L3 contiguous hint bit, while
+   PRELINKTEXT RNX finalization clears it and asserts equality against live PTEs.
+   Keep the overlapping native TEXT mapping unhinted (from UniXNU-tb710fu 0008).
+---
+
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1743,7 +1743,7 @@ noAuxKC:
+ 	 * otherwise we no longer expect any space between the coalesced kext read only segments and xnu rosegments
+ 	 */
+ 	if (!segSizePLKDATACONST && !segSizePLKTEXTEXEC) {
+-		if (segSizePRELINKTEXT) {
++		if (segSizePRELINKTEXT && (segPRELINKTEXTB + segSizePRELINKTEXT) < segTEXTB) {
+ 			arm_vm_page_granular_RWNX(segPRELINKTEXTB + segSizePRELINKTEXT, segTEXTB - (segPRELINKTEXTB + segSizePRELINKTEXT),
+ 			    ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT);
+ 		}
+@@ -1766,7 +1766,17 @@ noAuxKC:
+ 	 *
+ 	 * TEXT segment contains mach headers and other non-executable data. This will become RONX later.
+ 	 */
+-	arm_vm_page_granular_RNX(segTEXTB, segSizeTEXT, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT);
++	/* A fileset may place the native __TEXT inside the coalesced kext TEXT.
++	 * That region is tightened again after the tables go live, without hints.
++	 * Keep both passes consistent for the overlapping native TEXT mapping.
++	 */
++	unsigned text_granule = ARM64_GRANULE_ALLOW_BLOCK;
++	if (segSizePRELINKTEXT == 0 || segSizeTEXT == 0 ||
++	    (segTEXTB >= segPRELINKTEXTB && segTEXTB - segPRELINKTEXTB >= segSizePRELINKTEXT) ||
++	    (segTEXTB < segPRELINKTEXTB && segPRELINKTEXTB - segTEXTB >= segSizeTEXT)) {
++		text_granule |= ARM64_GRANULE_ALLOW_HINT;
++	}
++	arm_vm_page_granular_RNX(segTEXTB, segSizeTEXT, text_granule);
+ 
+ 	/* Can DATACONST start out and stay RNX?
+ 	 * NO, stuff in this segment gets modified during startup (viz. mac_policy_init()/mac_policy_list)
