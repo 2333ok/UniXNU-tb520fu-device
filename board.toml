@@ -91,6 +91,7 @@ loader = "firmware"
 title = "UniXNU TB520FU"
 kernel_args = [
   "-v",
+  "vc-text=1",
   "serial=3",
   "debug=0x14e",
   "window-auto=0",
