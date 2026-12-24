@@ -43,6 +43,9 @@ archives = [
   "build-libpthread-kernel.py",
 ]
 
+[device_tree]
+source = "device:dts/tb520fu.dts"
+
 [package.defconfig]
 "macos-27.3-26C5035r" = "tb520fu_macos_defconfig"
 
@@ -67,6 +70,11 @@ ENABLE_SECUREBOOT = "0"
 MEMORY_PROTECTION = "TRUE"
 SHIP_MODE = "FALSE"
 BUILDID_STRING = "tb520fu-clean-dev"
+
+[bootimg.image]
+header_version = 4
+embed_ramdisk_in_kernel = true
+ramdisk_compression = "uefi-chunks"
 
 # Verified on live device HA2437CC (sda16, 4096-byte logical sectors):
 #   /sys/class/block/sda16: start=47779136, size=439300760 (512-byte units)
@@ -93,6 +101,8 @@ kernel_args = [
 ]
 
 [payload.runtime]
+# Disabled during Phase 1 kernel/UEFI bring-up until a macOS-generated Data seed is ready.
+enabled = false
 target = "macos27"
 build = "26C5035r"
 gpu_backend = "native"

@@ -21,7 +21,8 @@
 | 0 | IPSW 与 Apple SDK | `[x]` | `UniversalMac_27.3_26C5035r_Restore.ipsw` 提取 `kernelcache.decompressed` SHA-256 100% 匹配；`Xcode_26.6` 已提取 `MacOSX.sdk` 与 `iPhoneOS.sdk` |
 | 1 | 最小 XNU 内核编译与预链接 | `[x]` | 主机验证通过：`kernel.macho`（136M `arm64e MH_FILESET`，SHA-256 `ac23995e...`） |
 | 1 | UEFI 引导（`tb520fuPkg`） | `[x]` | 主机验证通过：唯一干净 `tb520fuPkg`（`uefi-sheng@66421cb7`），`SILICIUM_UEFI.fd` 精确 `0x300000` B（SHA-256 `80fead9c...`），48 内存区间 0 重叠 |
-| 1 | UFS / APFS 根挂载与进入桌面（GOP） | `[ ]` | 待接入 `SourceStorage` / `ShengUfs`、`GopFramebuffer`、payload 与实机引导验证 |
+| 1 | `payload.img` & `boot.img`（v4 `uefi-chunks`） | `[x]` | 主机验证通过（不含 Data seed）：`boot.img` `41,811,968 B`（~39.9 MiB，SHA-256 `670dd953...`），内嵌 `SILICIUM_UEFI.fd` + `live.dtb` + `kernel.macho` + `StaticTrustCache`，待实机 `fastboot boot` 首启测试 |
+| 1 | UFS / APFS 根挂载与进入桌面（GOP） | `[ ]` | 待接入 `SourceStorage` / `ShengUfs`、`GopFramebuffer`，并解决 macOS `hdiutil` Data seed 构建 |
 | 2 | GPU 加速（Adreno 750 + NativeMetal V2） | `[ ]` | 直接使用上游 `Adreno740` + `NativeMetal`（不复用旧仓库 32 个魔改补丁） |
 | 3 | 背光控制（双 KTZ8866） | `[ ]` | `QUP1_SE6`/`SE7` `0x11`；需独立实现，不与音频耦合 |
 | 3 | 触控与实体键（NT36532 / SPMI） | `[ ]` | 适配天马/BOE 固件与 `1840×2944` 右旋映射 |
