@@ -112,6 +112,10 @@ target = "macos27"
 build = "26C5035r"
 gpu_backend = "native"
 
+[adt.chosen.u32]
+# SM8650 has no Apple CTRR; ml_unsafe_kernel_text_init requires this /chosen property.
+kernel-ctrr-to-be-enabled = 0
+
 [adt.chosen.bytes]
 # Empty valid v2 SCfg header avoids 5s synchronous MobileGestalt wait.
 syscfg-v2-data = "676643531800000018000000000002000000000000000000"
