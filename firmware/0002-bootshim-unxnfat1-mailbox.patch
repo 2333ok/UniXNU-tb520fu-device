@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nfe613920 <nfe613920@gmail.com>
+Date: Thu, 24 Dec 2026 07:28:00 -0800
+Subject: [PATCH] BootShim: publish embedded UNXNFAT1 payload mailbox at 0xA70FF000
+
+UniXNU bootimg.py (embed_ramdisk_in_kernel=true) appends the packed
+UNXNFAT1 payload directly after BootShim + UEFI FD and updates the ARM64
+header image_size (+0x10). UniXNURamDiskDxe checks mailbox 0xA70FF000
+("UNXNRDK1", addr, size) before falling back to /chosen/linux,initrd-*.
+
+Write the mailbox (and clean its cache line) when a valid UNXNFAT1 payload
+(24 B..256 MiB) follows FD in the loaded image. Preserves x0 (DTB pointer)
+and never touches FD_BASE..FD_BASE+FD_SIZE.
+
+Signed-off-by: nfe613920 <nfe613920@gmail.com>
+---
+ BootShim/BootShim.S | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+diff --git a/BootShim/BootShim.S b/BootShim/BootShim.S
+index 5a41cc1..3da1ae9 100644
+--- a/BootShim/BootShim.S
++++ b/BootShim/BootShim.S
+@@ -17,6 +17,34 @@ _StackSize:
+ #endif
+ 
+ _Start:
++#if REQUIRES_KERNEL_HEADER == 1
++  /* Publish embedded UNXNFAT1 mailbox at 0xA70FF000 (top of FD_Reserved).
++     Preserves x0 (DTB pointer) and x1 (runtime FD address). */
++  adr   x11, _Head
++  ldr   x12, [x11, #0x10]
++  ldr   x14, =FD_SIZE
++  add   x13, x1, x14
++  add   x15, x11, x12
++  cmp   x15, x13
++  b.ls  _NoMailbox
++  sub   x14, x15, x13
++  cmp   x14, #24
++  b.lo  _NoMailbox
++  ldr   x15, =0x10000000
++  cmp   x14, x15
++  b.hi  _NoMailbox
++  ldr   x15, [x13]
++  ldr   x12, =0x315441464E584E55 /* "UNXNFAT1" */
++  cmp   x15, x12
++  b.ne  _NoMailbox
++  ldr   x15, =0xA70FF000
++  ldr   x12, =0x314B44524E584E55 /* "UNXNRDK1" */
++  stp   x12, x13, [x15, #0]
++  str   x14, [x15, #16]
++  dc    cvac, x15
++  dsb   sy
++_NoMailbox:
++#endif
+   mov   x4, x1
+   ldr   x5, =FD_BASE
+   cmp   x4, x5
