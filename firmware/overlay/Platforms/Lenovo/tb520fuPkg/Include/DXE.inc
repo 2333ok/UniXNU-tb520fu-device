@@ -33,6 +33,8 @@
   INF DarwinBootPkg/Driver/DarwinBoot.inf
   INF UniXNUPkg/Application/UniXNU/UniXNU.inf
 
+  # Publish the physical-key console before the boot manager connects ConIn.
+  INF tb520fuPkg/Drivers/Tb520fuKeyInputDxe/Tb520fuKeyInputDxe.inf
   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
 
   INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
