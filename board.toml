@@ -41,15 +41,18 @@ archives = [
   "component:ArmDTPlatform",
   "component:ArmCpu",
   "device:scripts/build-tb520fu-armcpu-weak.py",
-  "component:SoftwareAES",
-  "component:AppleKeyStoreState",
   "device:scripts/build-tb520fu-source-storage.py",
+  "device:scripts/build-tb520fu-macos27-services.py",
+  "device:scripts/build-tb520fu-gop-display.py",
   "build-libpthread-kernel.py",
 ]
 
 [kernel.embedded_components]
 RamBlock = "device:scripts/build-tb520fu-source-storage.py"
 VirtioMmioBlock = "device:scripts/build-tb520fu-source-storage.py"
+AppleKeyStoreState = "device:scripts/build-tb520fu-macos27-services.py"
+SoftwareAES = "device:scripts/build-tb520fu-macos27-services.py"
+GopFramebuffer = "device:scripts/build-tb520fu-gop-display.py"
 
 [device_tree]
 source = "device:dts/tb520fu.dts"
@@ -103,6 +106,9 @@ kernel_args = [
   "vc-text=1",
   "serial=3",
   "debug=0x14e",
+  "-no_slto_panic",
+  "sched_preemption_disable_debug_mode=0",
+  "interrupt-masked-debug-mode=0",
   "smp=1",
   "window-auto=0",
   "use_contiguous_hint=0",
@@ -110,13 +116,30 @@ kernel_args = [
   "native-source-storage=1",
   "native-ufs-root=1",
   "apfs-boot-shim=1",
+  "disable-watchdogd=1",
+  "-wdt_no_pmu",
   "aks=1",
   "aks-sls=3",
   "aks-data-identity=2",
+  "acm_fastsim=1",
   "data-persist=2",
   "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd",
   "no-lc=1",
   "timebase-hz=24000000",
+  "timebase-user=1",
+  "tb520fu-gop=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-validate=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-pm=1",
+  "offline-legacy-phase=4",
+  "offline-legacy-register=1",
+  "offline-legacy-cpu-present=1",
+  "dpu-scanout=0",
+  "vsync=60",
+  "vsync-fixed=1",
+  "fb-half=2",
+  "-noprogress",
 ]
 
 [payload.runtime]

@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// TB520FU macOS 27.3 GopFramebuffer surface, IOAV, and vsync hooks.
+// Adapted cleanly from UniXNU-tb710fu/package/GopDisplaySupport.cpp for upstream
+// UniXNU/GopFramebuffer@06b3fbf without board-specific backlight/CDC/A750 bloat.
+#include <IOKit/IOLib.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOUserClient.h>
+#include <libkern/OSKextLib.h>
+#include <libkern/c++/OSArray.h>
+#include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSMetaClass.h>
+#include <libkern/c++/OSSet.h>
+#include <libkern/c++/OSSymbol.h>
+#include <libkern/libkern.h>
+#include <ptrauth.h>
+#include <stdint.h>
+#include <string.h>
+#include "GopDisplayTraits.h"
+
+namespace {
+constexpr unsigned kLegacyHotPlugState = 0x2380;
+
+/* 26C5035r prelinked IOAVFamily & IOMobileFramebufferLegacy fixture addresses. */
+constexpr uintptr_t kIoavTimingMetaClassFixture    = 0xfffffe000cc1c3d8ull;
+constexpr uintptr_t kIoavColorMetaClassFixture     = 0xfffffe000cc1c3b0ull;
+constexpr uintptr_t kIoavTimingVtableFixture       = 0xfffffe00084fd1c0ull;
+constexpr uintptr_t kIoavColorVtableFixture        = 0xfffffe00084fcec0ull;
+constexpr uintptr_t kIoavColorFactoryFixture       = 0xfffffe000a7e80c0ull;
+constexpr uintptr_t kIoavTimingInitWithDataSlot    = 0x170;
+constexpr uint16_t  kIoavTimingInitWithDataDiv     = 0xf722;
+constexpr uintptr_t kIoavTimingSetColorElementsSlot = 0x1a0;
+constexpr uint16_t  kIoavTimingSetColorElementsDiv = 0x828c;
+constexpr uint16_t  kMetaClassBaseDiversity        = 0xcda1;
+
+constexpr uintptr_t kLegacySwapNotifyDispatchFixture = 0xfffffe000ac2e678ull;
+constexpr uintptr_t kLegacyRefreshPropertiesFixture  = 0xfffffe000ac329d0ull;
+constexpr uintptr_t kLegacySwapInfoDispatchFixture   = 0xfffffe000ac2e844ull;
+constexpr uintptr_t kLegacyRelbufNotifyFixture       = 0xfffffe000ac2e780ull;
+constexpr unsigned  kLegacyNotifyObjectOffset        = 0x2108;
+constexpr unsigned  kLegacyRelbufClientsOffset       = 0x2098;
+
+bool gIoavProbed;
+bool gIoavReady;
+uintptr_t gIoavSlide;
+
+uintptr_t surfaceField(OSObject *surface, unsigned offset, unsigned width)
+{
+    uintptr_t value = 0;
+    if (!surface) return 0;
+    memcpy(&value, (const unsigned char *)surface + offset, width);
+    return value;
+}
+
+const unsigned char *surfacePlaneEntry(OSObject *surface, uint32_t plane)
+{
+    if (!surface) return nullptr;
+    const uint32_t planeCount = (uint32_t)surfaceField(surface, TB520FU_GOP_SURFACE_PLANES,
+                                                       TB520FU_GOP_SURFACE_PLANES_WIDTH);
+    if (plane >= planeCount) return nullptr;
+    const uintptr_t planes = surfaceField(surface, 0x180u, 8u);
+    const uint32_t allocCount = (uint32_t)surfaceField(surface, 0x188u, 4u);
+    if (!planes || (planes >> 48) != 0xffffull || plane >= allocCount) return nullptr;
+    return reinterpret_cast<const unsigned char *>(planes) + (size_t)plane * 56u;
+}
+
+const OSMetaClass *findMeta(const char *className)
+{
+    const OSSymbol *symbol = OSSymbol::withCString(className);
+    if (!symbol) return nullptr;
+    const OSMetaClass *meta = OSMetaClass::getMetaClassWithName(symbol);
+    symbol->release();
+    return meta;
+}
+
+bool canonicalVa(uintptr_t addr)
+{
+    return (addr >> 48) == 0xffffull && (addr & 1u) == 0;
+}
+
+bool textLooksLive(uintptr_t addr)
+{
+    if (!canonicalVa(addr) || (addr & 3u) != 0) return false;
+    uint32_t word = 0;
+    memcpy(&word, (const void *)addr, sizeof(word));
+    return word == 0xd503245fu;
+}
+
+bool ioavPrepare(void)
+{
+    if (gIoavProbed) return gIoavReady;
+    gIoavProbed = true;
+    (void)OSKextLoadKextWithIdentifier("com.apple.iokit.IOAVFamily");
+    const OSMetaClass *timing = findMeta("IOAVVideoTimingElement");
+    const OSMetaClass *color = findMeta("IOAVVideoColorElement");
+    if (!timing || !color) return false;
+    uintptr_t ta = (uintptr_t)timing, ca = (uintptr_t)color;
+    if (!canonicalVa(ta) || !canonicalVa(ca)) return false;
+    uintptr_t ts = ta - kIoavTimingMetaClassFixture;
+    uintptr_t cs = ca - kIoavColorMetaClassFixture;
+    if (ts != cs || (ts & 0x3fffull) != 0 || ts > 0x100000000000ull) return false;
+    gIoavSlide = ts;
+    gIoavReady = true;
+    return true;
+}
+
+uintptr_t ioavObjectVtable(OSObject *object)
+{
+    uintptr_t raw = 0;
+    memcpy(&raw, (const void *)object, sizeof(raw));
+    uintptr_t stripped = (uintptr_t)ptrauth_strip((void *)raw, ptrauth_key_cxx_vtable_pointer);
+    if (!canonicalVa(stripped) || (stripped & 7u) != 0) return 0;
+    uintptr_t vtable = (uintptr_t)ptrauth_auth_data((void *)raw, ptrauth_key_cxx_vtable_pointer,
+                                                    ptrauth_blend_discriminator(object, kMetaClassBaseDiversity));
+    return vtable == stripped ? vtable : 0;
+}
+
+template <typename Fn>
+Fn ioavEntry(uintptr_t vtable, uintptr_t offset, uint16_t diversity)
+{
+    const volatile uint64_t *slot = (const volatile uint64_t *)(vtable + offset);
+    uintptr_t signedEntry = (uintptr_t)slot[0];
+    uintptr_t target = (uintptr_t)ptrauth_strip((void *)signedEntry, ptrauth_key_function_pointer);
+    if (!canonicalVa(target) || (target & 3u) != 0) return nullptr;
+    void *entry = ptrauth_auth_and_resign((void *)signedEntry, ptrauth_key_function_pointer,
+                                          ptrauth_blend_discriminator((void *)(uintptr_t)slot, diversity),
+                                          ptrauth_key_function_pointer, 0);
+    if ((uintptr_t)ptrauth_strip(entry, ptrauth_key_function_pointer) != target) return nullptr;
+    return (Fn)(uintptr_t)entry;
+}
+
+template <typename Fn>
+Fn legacyFamilyFunction(uintptr_t fixtureAddress)
+{
+    if (!ioavPrepare()) return nullptr;
+    uintptr_t address = fixtureAddress + gIoavSlide;
+    if (!textLooksLive(address)) return nullptr;
+    return reinterpret_cast<Fn>(
+        ptrauth_sign_unauthenticated(reinterpret_cast<void *>(address),
+                                     ptrauth_key_function_pointer, 0));
+}
+} // namespace
+
+extern "C" {
+
+__attribute__((noreturn)) void native_legacy_backend_guard(unsigned slot, void *object, void *returnAddress)
+{
+    panic("TB520FU GopDisplay: unowned IOMobileFramebufferLegacy slot %u entered (obj=%p caller=%p)",
+          slot, object, returnAddress);
+}
+
+IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *surface)
+{
+    return (IOMemoryDescriptor *)surfaceField(surface, TB520FU_GOP_SURFACE_DESCRIPTOR,
+                                              TB520FU_GOP_SURFACE_DESCRIPTOR_WIDTH);
+}
+
+uint64_t native_legacy_surface_width(OSObject *surface)
+{
+    return surfaceField(surface, TB520FU_GOP_SURFACE_WIDTH, TB520FU_GOP_SURFACE_WIDTH_WIDTH);
+}
+
+uint64_t native_legacy_surface_height(OSObject *surface)
+{
+    return surfaceField(surface, TB520FU_GOP_SURFACE_HEIGHT, TB520FU_GOP_SURFACE_HEIGHT_WIDTH);
+}
+
+uint64_t native_legacy_surface_stride(OSObject *surface)
+{
+    uint64_t stride = surfaceField(surface, TB520FU_GOP_SURFACE_STRIDE, TB520FU_GOP_SURFACE_STRIDE_WIDTH);
+    if (const unsigned char *p0 = surfacePlaneEntry(surface, 0)) {
+        uint64_t planeStride = 0;
+        memcpy(&planeStride, p0 + 0x20u, sizeof(planeStride));
+        if (planeStride > stride) stride = planeStride;
+    }
+    return stride;
+}
+
+uint64_t native_legacy_surface_allocation(OSObject *surface)
+{
+    IOMemoryDescriptor *memory = native_legacy_surface_descriptor(surface);
+    return memory ? (uint64_t)memory->getLength() : 0;
+}
+
+uint32_t native_legacy_surface_format(OSObject *surface)
+{
+    return (uint32_t)surfaceField(surface, TB520FU_GOP_SURFACE_FORMAT, TB520FU_GOP_SURFACE_FORMAT_WIDTH);
+}
+
+uint32_t native_legacy_surface_planes(OSObject *surface)
+{
+    return (uint32_t)surfaceField(surface, TB520FU_GOP_SURFACE_PLANES, TB520FU_GOP_SURFACE_PLANES_WIDTH);
+}
+
+/* 26C5035r IOSurface plane[n] accessors (56-byte entries at surface+0x180). */
+uint64_t native_legacy_surface_plane_width(OSObject *surface, uint32_t plane)
+{
+    const unsigned char *p = surfacePlaneEntry(surface, plane);
+    uint64_t v = 0;
+    if (p) memcpy(&v, p + 0x00u, sizeof(v));
+    return v;
+}
+
+uint64_t native_legacy_surface_plane_height(OSObject *surface, uint32_t plane)
+{
+    const unsigned char *p = surfacePlaneEntry(surface, plane);
+    uint64_t v = 0;
+    if (p) memcpy(&v, p + 0x08u, sizeof(v));
+    return v;
+}
+
+uint64_t native_legacy_surface_plane_offset(OSObject *surface, uint32_t plane)
+{
+    const unsigned char *p = surfacePlaneEntry(surface, plane);
+    uint64_t v = 0;
+    if (p) memcpy(&v, p + 0x10u, sizeof(v));
+    return v;
+}
+
+uint64_t native_legacy_surface_plane_stride(OSObject *surface, uint32_t plane)
+{
+    const unsigned char *p = surfacePlaneEntry(surface, plane);
+    uint64_t v = 0;
+    if (p) memcpy(&v, p + 0x20u, sizeof(v));
+    return v;
+}
+
+uint64_t native_legacy_surface_plane_size(OSObject *surface, uint32_t plane)
+{
+    const unsigned char *p = surfacePlaneEntry(surface, plane);
+    uint64_t v = 0;
+    if (p) memcpy(&v, p + 0x28u, sizeof(v));
+    return v;
+}
+
+uint64_t native_legacy_surface_plane_element(OSObject *surface, uint32_t plane)
+{
+    const unsigned char *p = surfacePlaneEntry(surface, plane);
+    uint16_t v = 0;
+    if (p) memcpy(&v, p + 0x30u, sizeof(v));
+    return v;
+}
+
+OSObject *native_legacy_surface_copy_value(OSObject *, const char *, uint32_t *)
+{
+    return nullptr;
+}
+
+bool native_legacy_gop_mapping_observed(IOService *display, IOMemoryMap *mapping,
+                                        uint32_t width, uint32_t height)
+{
+    return display && mapping && width && height &&
+           mapping->getVirtualAddress() != 0 && mapping->getLength() != 0;
+}
+
+void native_legacy_registration_observed(IOService *display)
+{
+    if (display) printf("TB520FU GopDisplay: registered %s\n", display->getName());
+}
+
+void native_legacy_swap_stage(unsigned) {}
+void native_legacy_client_enter(task_t, uint32_t) {}
+void native_legacy_client_observed(IOReturn, IOUserClient *) {}
+void native_legacy_pm_observed(unsigned, IOReturn, unsigned long) {}
+void native_legacy_frame_observed(unsigned, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {}
+void native_legacy_frame_colors_observed(const uint32_t *, const uint64_t *, uint64_t) {}
+void native_legacy_swap_validation_observed(bool, unsigned, const void *, const void *) {}
+void native_legacy_surface_rejected(uint64_t, uint64_t, uint32_t, uint32_t, uint64_t, uint64_t, uint64_t) {}
+bool native_legacy_prepare_scanout(void) { return true; }
+void native_legacy_transfer_observed(IOReturn, const void *, uint64_t) {}
+void native_legacy_copy_timing_observed(uint64_t, uint64_t) {}
+void native_legacy_retirement_observed(IOService *) {}
+bool native_legacy_gpu_offer(void *, IOMemoryDescriptor *, uint64_t, uint32_t, uint32_t, uint32_t) { return false; }
+void native_legacy_gpu_fallback_observed(int) {}
+void native_legacy_vsync_observed(unsigned, unsigned) {}
+
+void native_legacy_vsync_notify(void *display, uint64_t timestamp, uint64_t continuousTime, uint64_t interval)
+{
+    typedef void (*Fn)(void *, uint64_t, uint64_t, uint64_t);
+    if (Fn send = display ? legacyFamilyFunction<Fn>(kLegacySwapNotifyDispatchFixture) : nullptr) {
+        send(display, timestamp, continuousTime, interval);
+    }
+}
+
+bool native_legacy_set_refresh_properties(void *display)
+{
+    typedef bool (*Fn)(void *);
+    Fn publish = display ? legacyFamilyFunction<Fn>(kLegacyRefreshPropertiesFixture) : nullptr;
+    return publish ? publish(display) : false;
+}
+
+void native_legacy_swap_info_dispatch(void *display, void *blob)
+{
+    typedef void (*Fn)(void *, void *);
+    Fn dispatch = (display && blob) ? legacyFamilyFunction<Fn>(kLegacySwapInfoDispatchFixture) : nullptr;
+    if (!dispatch) return;
+    uintptr_t notification = 0;
+    memcpy(&notification, (const unsigned char *)display + kLegacyNotifyObjectOffset, sizeof(notification));
+    if (notification) dispatch(display, blob);
+}
+
+IOReturn native_legacy_relbufinfo_notify_dispatch(void *display, uint32_t swapID, uint64_t time1, uint64_t time2)
+{
+    typedef IOReturn (*RelbufFn)(void *, uint32_t, uint64_t, uint64_t);
+    RelbufFn relbuf = (display && swapID) ? legacyFamilyFunction<RelbufFn>(kLegacyRelbufNotifyFixture) : nullptr;
+    if (!relbuf) return kIOReturnNotReady;
+    uintptr_t relbufClients = 0;
+    memcpy(&relbufClients, (const unsigned char *)display + kLegacyRelbufClientsOffset, sizeof(relbufClients));
+    if (!relbufClients) return kIOReturnNotReady;
+    return relbuf(display, swapID, time1, time2);
+}
+
+void native_legacy_hotplug_notify(void *display, uint64_t state)
+{
+    if (display) {
+        uint32_t value = (uint32_t)state;
+        memcpy((unsigned char *)display + kLegacyHotPlugState, &value, sizeof(value));
+    }
+}
+
+OSObject *native_legacy_ioav_timing(const void *data, uint32_t standardType, uint32_t timingStandard)
+{
+    if (!data || !ioavPrepare()) return nullptr;
+    OSObject *timing = OSMetaClass::allocClassWithName("IOAVVideoTimingElement");
+    if (!timing) return nullptr;
+    uintptr_t vtable = ioavObjectVtable(timing);
+    if (vtable != kIoavTimingVtableFixture + 16 + gIoavSlide) {
+        timing->release();
+        return nullptr;
+    }
+    typedef bool (*Fn)(void *, const void *, uint32_t, uint32_t);
+    Fn initWithData = ioavEntry<Fn>(vtable, kIoavTimingInitWithDataSlot, kIoavTimingInitWithDataDiv);
+    if (!initWithData || !initWithData(timing, data, standardType, timingStandard)) {
+        timing->release();
+        return nullptr;
+    }
+    return timing;
+}
+
+void native_legacy_ioav_timing_colors(OSObject *timing, OSArray *colors)
+{
+    if (!timing || !colors) return;
+    uintptr_t vtable = ioavObjectVtable(timing);
+    typedef void (*Fn)(void *, OSArray *);
+    if (Fn setColors = vtable ? ioavEntry<Fn>(vtable, kIoavTimingSetColorElementsSlot, kIoavTimingSetColorElementsDiv) : nullptr) {
+        setColors(timing, colors);
+    }
+}
+
+OSObject *native_legacy_ioav_color(uint32_t standardType, uint32_t depth, uint32_t encoding,
+                                   uint32_t range, uint32_t eotf, uint32_t colorimetry, bool wide,
+                                   const OSDictionary *primaries, const OSDictionary *gamma,
+                                   const OSDictionary *matrix, const OSSet *capabilities)
+{
+    if (!ioavPrepare()) return nullptr;
+    uintptr_t address = kIoavColorFactoryFixture + gIoavSlide;
+    if (!textLooksLive(address)) return nullptr;
+    typedef OSObject *(*Fn)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, bool,
+                            const OSDictionary *, const OSDictionary *, const OSDictionary *, const OSSet *);
+    Fn withCapabilities = reinterpret_cast<Fn>(
+        ptrauth_sign_unauthenticated(reinterpret_cast<void *>(address), ptrauth_key_function_pointer, 0));
+    OSObject *color = withCapabilities(standardType, depth, encoding, range, eotf, colorimetry, wide,
+                                       primaries, gamma, matrix, capabilities);
+    if (!color || ioavObjectVtable(color) != kIoavColorVtableFixture + 16 + gIoavSlide) {
+        if (color) color->release();
+        return nullptr;
+    }
+    return color;
+}
+
+/* Strong static-kernel defaults for optional weak_import hooks in NativeLegacyDisplay.cpp
+ * so arm64e ld64 emits zero DYLD_CHAINED_IMPORTs (remove each stub when its driver lands). */
+void sheng_gpu_note_display_wait(void) {}
+int sheng_dpu_vblank_register(void (*)(void *), void *) { return -1; }
+void sheng_dpu_vblank_arm(bool) {}
+uint64_t sheng_dpu_vblank_last_abs(void) { return 0; }
+bool native_adreno_both_rings_fences(uint32_t *, uint32_t *, uint32_t *, uint32_t *) { return false; }
+bool native_adreno_fences(uint32_t *, uint32_t *) { return false; }
+bool native_adreno_fences_detail(uint32_t *, uint32_t *, uint32_t *) { return false; }
+bool native_adreno_surface_fence(uint64_t, uint64_t, uint64_t, void *) { return false; }
+void native_adreno_register_display_wake(void (*)(void *), void *) {}
+void native_adreno_arm_display_watch(uint32_t, uint32_t, uint32_t, bool) {}
+void native_adreno_disarm_display_watch(void) {}
+bool native_adreno_ring_done_lockfree(uint32_t[2], uint32_t *) { return false; }
+void native_adreno_scanout_released(void) {}
+bool native_dpu_ubwc_ready(void) { return false; }
+void native_dpu_set_scanout_slot(unsigned, uint64_t) {}
+bool native_dpu_retain_ubwc_companion(uint64_t, IOMemoryDescriptor **, uint64_t *, uint32_t *, uint32_t *, uint32_t *) { return false; }
+bool native_dpu_query_ubwc_surface(uint64_t, uint32_t *, uint32_t *, uint32_t *, uint32_t *) { return false; }
+bool native_dpu_ubwc_companion_matches(uint64_t, const IOMemoryDescriptor *, bool) { return false; }
+IOReturn qcom_dsi_backlight_set_level(int32_t) { return kIOReturnUnsupported; }
+IOReturn sheng_backlight_set_level(int32_t) { return kIOReturnUnsupported; }
+IOReturn qcom_dsi_backlight_set_nits(int32_t) { return kIOReturnUnsupported; }
+void sheng_display_standby_notify(bool) {}
+void sheng_display_standby_wait_awake(void) {}
+int native_gpu_trace_enabled(void) { return 0; }
+void native_gpu_trace_record(uint32_t, uint32_t, const uint64_t *, uint32_t) {}
+}
