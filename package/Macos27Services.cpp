@@ -7,6 +7,7 @@
 // - Virtual en0 (IOTimeSyncFamily / clocksyncd for WindowServer)
 // - GopFramebuffer display handoff (tb520fu-gop=1)
 // Adapted cleanly from UniXNU-tb710fu/package/Macos27Services.cpp.
+#include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IONVRAM.h>
@@ -190,6 +191,94 @@ void installBoardHaltRestart()
     }
     PE_halt_restart = boardHaltRestart;
 }
+
+/* Lift SM8650 4-domain CPU EPSS (0x17d91000..0x17d94000) + L3 (0x17d90000) out of
+ * the 480/499 MHz boot floor so all 8 cores (2+3+2+1) boot at full non-turbo OPP.
+ * Hardware addresses verified against HA2437CC live.dts & upstream Tb710fuCpuFreq.cpp. */
+void liftSm8650EpssBootFloor()
+{
+    unsigned enabled = 1u;
+    if (PE_parse_boot_argn("tb520fu-epss-boost", &enabled, sizeof(enabled)) && enabled == 0u) {
+        return;
+    }
+    static constexpr uint64_t kDomBase[4] = {0x17d91000ULL, 0x17d92000ULL, 0x17d93000ULL, 0x17d94000ULL};
+    static constexpr unsigned kDomSlots[4] = {2u, 2u, 1u, 3u};
+    uint32_t preMHz[4] = {}, votedMHz[4] = {};
+    uint32_t l3MHz = 0u;
+
+    auto rd32 = [](uintptr_t base, uint32_t reg) -> uint32_t {
+        return *reinterpret_cast<volatile uint32_t *>(base + reg);
+    };
+    auto wr32 = [](uintptr_t base, uint32_t reg, uint32_t v) {
+        *reinterpret_cast<volatile uint32_t *>(base + reg) = v;
+    };
+    auto lutKHz = [](uint32_t row) -> uint32_t {
+        const uint32_t src = row >> 30;
+        const uint32_t lval = row & 0xffu;
+        return src ? (19200u * lval) : 300000u;
+    };
+
+    for (unsigned d = 0u; d < 4u; ++d) {
+        IODeviceMemory *mem = IODeviceMemory::withRange(kDomBase[d], 0x1000u);
+        IOMemoryMap *map = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        if (mem) mem->release();
+        if (!map) continue;
+        const uintptr_t va = static_cast<uintptr_t>(map->getVirtualAddress());
+        if (va && (rd32(va, 0x0u) & 1u)) {
+            preMHz[d] = ((rd32(va, 0x20u) & 0xffu) * 19200u) / 1000u;
+            const uint32_t dcvsCtrl = rd32(va, 0xb0u);
+            const bool filterTurbo = (kDomSlots[d] > 1u);
+            uint32_t prev = 0u, bestKHz = 0u;
+            unsigned bestIdx = 0u;
+            for (unsigned i = 0u; i < 40u; ++i) {
+                const uint32_t row = rd32(va, 0x100u + i * 4u);
+                const uint32_t khz = lutKHz(row);
+                if (!khz || (i > 0u && khz == prev)) break;
+                prev = khz;
+                if (filterTurbo && ((row >> 16) & 7u) == 1u) continue;
+                if (khz >= bestKHz) { bestKHz = khz; bestIdx = i; }
+            }
+            if (preMHz[d] >= 1500u) {
+                votedMHz[d] = preMHz[d];
+            } else if (bestKHz) {
+                wr32(va, 0x320u, bestIdx);
+                if (dcvsCtrl & 1u) {
+                    for (unsigned c = 1u; c < kDomSlots[d]; ++c) wr32(va, 0x320u + c * 4u, bestIdx);
+                }
+                __asm__ volatile("dsb sy" ::: "memory");
+                votedMHz[d] = bestKHz / 1000u;
+            }
+        }
+        map->release();
+    }
+
+    if (IODeviceMemory *mem = IODeviceMemory::withRange(0x17d90000ULL, 0x1000u)) {
+        if (IOMemoryMap *map = mem->map(kIOMapAnywhere | kIOMapInhibitCache)) {
+            const uintptr_t va = static_cast<uintptr_t>(map->getVirtualAddress());
+            if (va && (rd32(va, 0x0u) & 1u)) {
+                uint32_t prev = 0u, bestKHz = 0u;
+                unsigned bestIdx = 0u;
+                for (unsigned i = 0u; i < 40u; ++i) {
+                    const uint32_t row = rd32(va, 0x100u + i * 4u);
+                    const uint32_t khz = lutKHz(row);
+                    if (!khz || (i > 0u && khz == prev)) break;
+                    prev = khz;
+                    if (khz >= bestKHz) { bestKHz = khz; bestIdx = i; }
+                }
+                if (bestKHz) {
+                    wr32(va, 0x90u, bestIdx);
+                    __asm__ volatile("dsb sy" ::: "memory");
+                    l3MHz = bestKHz / 1000u;
+                }
+            }
+            map->release();
+        }
+        mem->release();
+    }
+    printf("TB520FU Services: EPSS boot boost d0=%u->%u d1=%u->%u d2=%u->%u d3=%u->%u L3=%u MHz\n",
+           preMHz[0], votedMHz[0], preMHz[1], votedMHz[1],
+           preMHz[2], votedMHz[2], preMHz[3], votedMHz[3], l3MHz);
+}
 } // namespace
 
 extern "C" const OSMetaClass *native_tb520fu_aes_parent(void)
@@ -205,6 +294,7 @@ extern "C" void native_tb520fu_services_start(void)
     if (__atomic_exchange_n(&gServicesStarted, 1u, __ATOMIC_ACQ_REL)) return;
 
     installBoardHaltRestart();
+    liftSm8650EpssBootFloor();
 
     OSReturn aesLoad = OSKextLoadKextWithIdentifier("com.apple.iokit.IOCryptoAcceleratorFamily");
     const OSSymbol *aesName = OSSymbol::withCString("IOAESAccelerator");

@@ -11,3 +11,8 @@
 0011-scanout-writecombine.patch
 0012-debug-usb-cdc-serial.patch
 0013-macos-desiredvnodes.patch
+0014-libkern-signed-block-descriptors.patch
+0015-smp-secondary-reset-vector.patch
+0016-watchdogd-critical-exit.patch
+0017-smp-secondary-ttbr-clean.patch
+0018-amp-edge-scheduler.patch
