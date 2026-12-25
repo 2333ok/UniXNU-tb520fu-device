@@ -110,8 +110,6 @@ loader = "firmware"
 title = "UniXNU TB520FU"
 root_policies = "{tree}/build/tb520fu-source-storage/root-policies.bin"
 kernel_args = [
-  "-v",
-  "vc-text=1",
   "serial=3",
   "debug=0x14e",
   "-no_slto_panic",

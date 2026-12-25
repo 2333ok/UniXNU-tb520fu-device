@@ -98,9 +98,14 @@ bool ioavPrepare(void)
     if (!canonicalVa(ta) || !canonicalVa(ca)) return false;
     uintptr_t ts = ta - kIoavTimingMetaClassFixture;
     uintptr_t cs = ca - kIoavColorMetaClassFixture;
-    if (ts != cs || (ts & 0x3fffull) != 0 || ts > 0x100000000000ull) return false;
+    if (ts != cs || (ts & 0x3fffull) != 0 || ts > 0x100000000000ull) {
+        printf("TB520FU GopDisplay: IOAV slide mismatch ts=%llx cs=%llx ta=%p\n",
+               (unsigned long long)ts, (unsigned long long)cs, (void *)ta);
+        return false;
+    }
     gIoavSlide = ts;
     gIoavReady = true;
+    printf("TB520FU GopDisplay: IOAV ready slide=%llx\n", (unsigned long long)gIoavSlide);
     return true;
 }
 
@@ -258,24 +263,201 @@ void native_legacy_registration_observed(IOService *display)
     if (display) printf("TB520FU GopDisplay: registered %s\n", display->getName());
 }
 
+static volatile uint64_t gClientEntries;
+static volatile uint64_t gSwapsAccepted;
+static volatile uint64_t gSwapsRejected;
+static volatile uint32_t gLastRejectReason;
+static volatile uint64_t gRejectedSurfaces;
+static volatile uint64_t gFrames;
+static volatile uint64_t gTransfersOk;
+static volatile uint64_t gTransfersErr;
+static volatile uint64_t gRetirements;
+static volatile uint64_t gVsyncSends;
+static volatile uint64_t gSwapSubmits;
+static volatile IOReturn gLastSwapSubmitStatus;
+static volatile uint32_t gLastSwapReqState;
+static volatile uint32_t gLastSwapPwrState;
+static bool gSwapSubmitLogged;
+static volatile uint64_t gVsyncObs[6];
+static volatile unsigned gVsyncObsHz;
+static volatile uint32_t gModeMask;
+static bool gModeLogged[8];
+static bool gClientLogged;
+static bool gAcceptLogged;
+static bool gRejectLogged;
+static bool gSurfaceLogged;
+static bool gTransferLogged;
+static bool gRetireLogged;
+
+extern volatile uint32_t native_legacy_swapstat[16];
+extern volatile uint32_t native_legacy_formats[10];
+extern volatile uint32_t native_legacy_direct[14];
+
 void native_legacy_swap_stage(unsigned) {}
-void native_legacy_client_enter(task_t, uint32_t) {}
-void native_legacy_client_observed(IOReturn, IOUserClient *) {}
-void native_legacy_pm_observed(unsigned, IOReturn, unsigned long) {}
-void native_legacy_frame_observed(unsigned, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {}
+void native_legacy_client_enter(task_t task, uint32_t type)
+{
+    gClientEntries = gClientEntries + 1;
+    if (!gClientLogged) {
+        gClientLogged = true;
+        printf("TB520FU GopDisplay: first user client type=%u task=%p\n",
+               (unsigned)type, (void *)task);
+    }
+}
+void native_legacy_client_observed(IOReturn status, IOUserClient *client)
+{
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        printf("TB520FU GopDisplay: user client status=%x client=%p\n",
+               (unsigned)status, (void *)client);
+    }
+}
+void native_legacy_swap_submit_observed(IOReturn status, uint32_t reqState, uint32_t pwrState)
+{
+    gSwapSubmits = gSwapSubmits + 1;
+    gLastSwapSubmitStatus = status;
+    gLastSwapReqState = reqState;
+    gLastSwapPwrState = pwrState;
+    if (!gSwapSubmitLogged) {
+        gSwapSubmitLogged = true;
+        printf("TB520FU GopDisplay: first swap_submit status=%x req=%u pwr=%u\n",
+               (unsigned)status, (unsigned)reqState, (unsigned)pwrState);
+    }
+}
+void native_legacy_state_observed(uint32_t skipReq, uint32_t req, uint32_t skipPwr, uint32_t pwr, int rc)
+{
+    static unsigned count = 0;
+    if (count < 12) {
+        ++count;
+        printf("TB520FU GopDisplay: state[%u] skipR=%u req=%u skipP=%u pwr=%u rc=%d\n",
+               count, (unsigned)skipReq, (unsigned)req, (unsigned)skipPwr, (unsigned)pwr, rc);
+    }
+}
+void native_legacy_mode_observed(unsigned which, uint32_t a, uint32_t b, IOReturn status)
+{
+    if (which < 8) {
+        gModeMask |= (1u << which);
+        if (!gModeLogged[which]) {
+            gModeLogged[which] = true;
+            printf("TB520FU GopDisplay: mode[%u] args=%x/%x status=%x\n",
+                   which, (unsigned)a, (unsigned)b, (unsigned)status);
+        }
+    }
+}
+void native_legacy_pm_observed(unsigned event, IOReturn status, unsigned long ordinal)
+{
+    static unsigned count = 0;
+    if (count < 16) {
+        ++count;
+        printf("TB520FU GopDisplay: pm[%u] ev=%u st=%x ord=%lu\n",
+               count, event, (unsigned)status, ordinal);
+    }
+}
+void native_legacy_frame_observed(unsigned, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)
+{
+    gFrames = gFrames + 1;
+}
 void native_legacy_frame_colors_observed(const uint32_t *, const uint64_t *, uint64_t) {}
-void native_legacy_swap_validation_observed(bool, unsigned, const void *, const void *) {}
-void native_legacy_surface_rejected(uint64_t, uint64_t, uint32_t, uint32_t, uint64_t, uint64_t, uint64_t) {}
+void native_legacy_swap_validation_observed(bool accepted, unsigned reason,
+                                            const void *request, const void *surface)
+{
+    if (accepted) {
+        gSwapsAccepted = gSwapsAccepted + 1;
+        if (!gAcceptLogged) {
+            gAcceptLogged = true;
+            OSObject *obj = (OSObject *)const_cast<void *>(surface);
+            printf("TB520FU GopDisplay: first swap accepted reason=%u %llux%llu fmt=%08x stride=%llu\n",
+                   reason,
+                   (unsigned long long)native_legacy_surface_width(obj),
+                   (unsigned long long)native_legacy_surface_height(obj),
+                   (unsigned)native_legacy_surface_format(obj),
+                   (unsigned long long)native_legacy_surface_stride(obj));
+        }
+    } else {
+        gSwapsRejected = gSwapsRejected + 1;
+        gLastRejectReason = reason;
+        if (!gRejectLogged) {
+            gRejectLogged = true;
+            OSObject *obj = (OSObject *)const_cast<void *>(surface);
+            printf("TB520FU GopDisplay: first swap rejected reason=%u req=%p surf=%p %llux%llu fmt=%08x\n",
+                   reason, request, surface,
+                   (unsigned long long)native_legacy_surface_width(obj),
+                   (unsigned long long)native_legacy_surface_height(obj),
+                   (unsigned)native_legacy_surface_format(obj));
+        }
+    }
+}
+void native_legacy_surface_rejected(uint64_t w, uint64_t h, uint32_t fmt, uint32_t planes,
+                                    uint64_t stride, uint64_t alloc, uint64_t len)
+{
+    gRejectedSurfaces = gRejectedSurfaces + 1;
+    if (!gSurfaceLogged) {
+        gSurfaceLogged = true;
+        printf("TB520FU GopDisplay: first surface rejected %llux%llu fmt=%08x p=%u stride=%llu alloc=%llu len=%llu\n",
+               (unsigned long long)w, (unsigned long long)h, (unsigned)fmt, (unsigned)planes,
+               (unsigned long long)stride, (unsigned long long)alloc, (unsigned long long)len);
+    }
+}
 bool native_legacy_prepare_scanout(void) { return true; }
-void native_legacy_transfer_observed(IOReturn, const void *, uint64_t) {}
+void native_legacy_transfer_observed(IOReturn status, const void *, uint64_t bytes)
+{
+    if (status == kIOReturnSuccess) {
+        gTransfersOk = gTransfersOk + 1;
+        if (!gTransferLogged) {
+            gTransferLogged = true;
+            printf("TB520FU GopDisplay: first transfer ok bytes=%llu\n", (unsigned long long)bytes);
+        }
+    } else {
+        gTransfersErr = gTransfersErr + 1;
+    }
+}
 void native_legacy_copy_timing_observed(uint64_t, uint64_t) {}
-void native_legacy_retirement_observed(IOService *) {}
+void native_legacy_retirement_observed(IOService *)
+{
+    gRetirements = gRetirements + 1;
+    if (!gRetireLogged) {
+        gRetireLogged = true;
+        printf("TB520FU GopDisplay: first retirement\n");
+    }
+}
 bool native_legacy_gpu_offer(void *, IOMemoryDescriptor *, uint64_t, uint32_t, uint32_t, uint32_t) { return false; }
 void native_legacy_gpu_fallback_observed(int) {}
-void native_legacy_vsync_observed(unsigned, unsigned) {}
+void native_legacy_vsync_observed(unsigned event, unsigned hz)
+{
+    gVsyncObsHz = hz;
+    if (event < 6) gVsyncObs[event] = gVsyncObs[event] + 1;
+}
+
+void tb520fu_gop_display_report(void)
+{
+    printf("TB520FU GopDisplay: disp clients=%llu sub=%llu(st=%x r=%u p=%u) acc=%llu rej=%llu(r=%u) surf_rej=%llu "
+           "frames=%llu xfer=%llu/%llu retire=%llu vsync=%llu ioav=%u modes=%02x "
+           "vobs=%u:%llu/%llu/%llu/%llu/%llu\n",
+           (unsigned long long)gClientEntries, (unsigned long long)gSwapSubmits,
+           (unsigned)gLastSwapSubmitStatus, (unsigned)gLastSwapReqState, (unsigned)gLastSwapPwrState,
+           (unsigned long long)gSwapsAccepted,
+           (unsigned long long)gSwapsRejected, (unsigned)gLastRejectReason,
+           (unsigned long long)gRejectedSurfaces, (unsigned long long)gFrames,
+           (unsigned long long)gTransfersOk, (unsigned long long)gTransfersErr,
+           (unsigned long long)gRetirements, (unsigned long long)gVsyncSends,
+           gIoavReady ? 1u : 0u, (unsigned)gModeMask, (unsigned)gVsyncObsHz,
+           (unsigned long long)gVsyncObs[0], (unsigned long long)gVsyncObs[1],
+           (unsigned long long)gVsyncObs[2], (unsigned long long)gVsyncObs[3],
+           (unsigned long long)gVsyncObs[4]);
+    printf("TB520FU GopDisplay: swap val=%u kick=%u inflight=%u fence=%u copy=%u blank=%u retire=%u "
+           "fmt(bgra=%u abgr=%u half=%u ref=%u last=%08x cpu8=%u cpu16=%u) gpuwait=%u\n",
+           native_legacy_swapstat[0], native_legacy_swapstat[1], native_legacy_swapstat[2],
+           native_legacy_swapstat[6], native_legacy_swapstat[7], native_legacy_swapstat[8],
+           native_legacy_swapstat[11],
+           native_legacy_formats[0], native_legacy_formats[1], native_legacy_formats[2],
+           native_legacy_formats[3], native_legacy_formats[4],
+           native_legacy_formats[8], native_legacy_formats[9],
+           native_legacy_direct[9]);
+}
 
 void native_legacy_vsync_notify(void *display, uint64_t timestamp, uint64_t continuousTime, uint64_t interval)
 {
+    gVsyncSends = gVsyncSends + 1;
     typedef void (*Fn)(void *, uint64_t, uint64_t, uint64_t);
     if (Fn send = display ? legacyFamilyFunction<Fn>(kLegacySwapNotifyDispatchFixture) : nullptr) {
         send(display, timestamp, continuousTime, interval);

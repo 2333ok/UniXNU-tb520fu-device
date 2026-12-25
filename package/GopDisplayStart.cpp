@@ -27,6 +27,7 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" void tb520fu_gop_meta_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 extern "C" IOService *native_legacy_display_allocate(void);
 extern "C" void tb710fu_a750_start(void);
+extern "C" int tb710fu_cdc_owns_display(void) __attribute__((weak_import));
 
 /* 128-byte EDID 1.4 block for TB520FU internal panel (2944x1840, 274x171 mm, 273 dpi).
  * Timings verified from HA2437CC live.dts (qcom,mdss_dsi_panel_lapis_tianma_nt36532_dsc_3k_video):
@@ -236,14 +237,17 @@ bool wait_for_surface_root(void)
     return false;
 }
 
-void gopDisplayWorker(void *, wait_result_t)
+void gopDisplayRun(bool skipSettle)
 {
     /* Wait briefly so bsd_init finishes APFS/NativeUfs/IOBSDInit without contention
-     * before matching IOSurfaceRoot and starting IOMobileFramebuffer. */
-    uint32_t settleMs = 1500;
-    PE_parse_boot_argn("tb520fu-gop-settle", &settleMs, sizeof(settleMs));
-    if (settleMs > 10000) settleMs = 10000;
-    if (settleMs) IOSleep(settleMs);
+     * before matching IOSurfaceRoot and starting IOMobileFramebuffer. When the CDC
+     * display thread already waited for settle and brought up A750, run immediately. */
+    if (!skipSettle) {
+        uint32_t settleMs = 1500;
+        PE_parse_boot_argn("tb520fu-gop-settle", &settleMs, sizeof(settleMs));
+        if (settleMs > 10000) settleMs = 10000;
+        if (settleMs) IOSleep(settleMs);
+    }
 
     const OSSymbol *name = OSSymbol::withCString("IOMobileFramebufferLegacy");
     const OSMetaClass *meta = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
@@ -254,7 +258,6 @@ void gopDisplayWorker(void *, wait_result_t)
     OSSafeReleaseNULL(name);
     if (!meta || meta->getClassSize() != TB520FU_GOP_INSTANCE_SIZE) {
         printf("TB520FU GopDisplay: IOMobileFramebufferLegacy unavailable or size mismatch\n");
-        thread_terminate(current_thread());
         return;
     }
 
@@ -262,7 +265,6 @@ void gopDisplayWorker(void *, wait_result_t)
     uintptr_t slide = metaclass - (uintptr_t)TB520FU_GOP_METACLASS_VA;
     uintptr_t vtable = (uintptr_t)TB520FU_GOP_VTABLE_VA + slide;
     if (!legacyVtableLooksReviewed(vtable)) {
-        thread_terminate(current_thread());
         return;
     }
 
@@ -271,12 +273,10 @@ void gopDisplayWorker(void *, wait_result_t)
 
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
     if (!handle) {
-        thread_terminate(current_thread());
         return;
     }
     tb520fu_gop_meta_init();
     if (OSMetaClass::postModLoad(handle) != kOSReturnSuccess) {
-        thread_terminate(current_thread());
         return;
     }
 
@@ -284,14 +284,12 @@ void gopDisplayWorker(void *, wait_result_t)
     IOService *resources = matching ? IOService::waitForMatchingService(matching, 5000000000ULL) : nullptr;
     OSSafeReleaseNULL(matching);
     if (!resources) {
-        thread_terminate(current_thread());
         return;
     }
 
     IOService *provider = publish_gop_memory(resources);
     if (!provider) {
         resources->release();
-        thread_terminate(current_thread());
         return;
     }
     attach_gop_device_tree(provider);
@@ -299,7 +297,6 @@ void gopDisplayWorker(void *, wait_result_t)
     IOService *display = native_legacy_display_allocate();
     if (!display) {
         resources->release();
-        thread_terminate(current_thread());
         return;
     }
     display->retain();
@@ -307,7 +304,6 @@ void gopDisplayWorker(void *, wait_result_t)
     if (!display->init()) {
         display->release();
         resources->release();
-        thread_terminate(current_thread());
         return;
     }
 
@@ -324,20 +320,20 @@ void gopDisplayWorker(void *, wait_result_t)
         printf("TB520FU GopDisplay: attach failed\n");
         display->release();
         resources->release();
-        thread_terminate(current_thread());
         return;
     }
     if (!wait_for_surface_root()) {
         printf("TB520FU GopDisplay: IOSurfaceRoot unavailable\n");
         display->release();
         resources->release();
-        thread_terminate(current_thread());
         return;
     }
 
     /* Bring up Adreno 750 and publish AGXAccelerator BEFORE registering IOMobileFramebuffer
      * so WindowServer finds a live Metal GPU device on its first display probe. */
-    tb710fu_a750_start();
+    if (!skipSettle) {
+        tb710fu_a750_start();
+    }
 
     if (display->start(provider)) {
         display->registerService();
@@ -347,6 +343,11 @@ void gopDisplayWorker(void *, wait_result_t)
     }
     display->release();
     resources->release();
+}
+
+void gopDisplayWorker(void *, wait_result_t)
+{
+    gopDisplayRun(false);
     thread_terminate(current_thread());
 }
 } // namespace
@@ -452,6 +453,12 @@ extern "C" void native_tb520fu_gop_display_start(void)
     uint32_t enabled = 0;
     PE_parse_boot_argn("tb520fu-gop", &enabled, sizeof(enabled));
     if (enabled != 1) return;
+
+    if (&tb710fu_cdc_owns_display && tb710fu_cdc_owns_display()) {
+        /* Already executing on cdc_display_thread after settle + A750 bring-up. */
+        gopDisplayRun(true);
+        return;
+    }
 
     thread_t thread = nullptr;
     if (kernel_thread_start(gopDisplayWorker, nullptr, &thread) == KERN_SUCCESS) {
