@@ -26,6 +26,7 @@ extern "C" void tb520fu_aes_meta_init(void) __asm__("__GLOBAL__sub_I_NativeAES.c
 extern "C" IOService *native_keyevents_allocate(void);
 extern "C" IOService *native_aes_allocate(void);
 extern "C" void tb520fu_ethernet_probe(void);
+extern "C" void tb710fu_a750_prepare_firmware(void);
 extern "C" void native_tb520fu_gop_display_start(void);
 extern "C" volatile uint32_t native_aes_kat_status;
 extern "C" volatile uint32_t native_aes_registered;
@@ -257,6 +258,9 @@ extern "C" void native_tb520fu_services_start(void)
                    native_aes_kat_status, native_aes_registered, native_aes_interface_status);
         }
     }
+
+    /* Extract GPU firmware from NGPUADD2 synchronously before kern_exec frees GpuAddon. */
+    tb710fu_a750_prepare_firmware();
 
     tb520fu_ethernet_probe();
     native_tb520fu_gop_display_start();

@@ -26,6 +26,7 @@
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void tb520fu_gop_meta_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 extern "C" IOService *native_legacy_display_allocate(void);
+extern "C" void tb710fu_a750_start(void);
 
 /* 128-byte EDID 1.4 block for TB520FU internal panel (2944x1840, 274x171 mm, 273 dpi).
  * Timings verified from HA2437CC live.dts (qcom,mdss_dsi_panel_lapis_tianma_nt36532_dsc_3k_video):
@@ -333,6 +334,10 @@ void gopDisplayWorker(void *, wait_result_t)
         thread_terminate(current_thread());
         return;
     }
+
+    /* Bring up Adreno 750 and publish AGXAccelerator BEFORE registering IOMobileFramebuffer
+     * so WindowServer finds a live Metal GPU device on its first display probe. */
+    tb710fu_a750_start();
 
     if (display->start(provider)) {
         display->registerService();

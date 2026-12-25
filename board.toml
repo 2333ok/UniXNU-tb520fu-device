@@ -24,6 +24,9 @@ include = [
   "RamBlock",
   "VirtioMmioBlock",
   "VerifiedRoot",
+  "ArmSmmu4K",
+  "AdrenoFirmware",
+  "AdrenoPM4",
 ]
 
 [kernel]
@@ -44,6 +47,7 @@ archives = [
   "device:scripts/build-tb520fu-source-storage.py",
   "device:scripts/build-tb520fu-macos27-services.py",
   "device:scripts/build-tb520fu-gop-display.py",
+  "device:scripts/build-tb520fu-a750.py",
   "build-libpthread-kernel.py",
 ]
 
@@ -53,6 +57,9 @@ VirtioMmioBlock = "device:scripts/build-tb520fu-source-storage.py"
 AppleKeyStoreState = "device:scripts/build-tb520fu-macos27-services.py"
 SoftwareAES = "device:scripts/build-tb520fu-macos27-services.py"
 GopFramebuffer = "device:scripts/build-tb520fu-gop-display.py"
+ArmSmmu4K = "device:scripts/build-tb520fu-a750.py"
+AdrenoFirmware = "device:scripts/build-tb520fu-a750.py"
+AdrenoPM4 = "device:scripts/build-tb520fu-a750.py"
 
 [device_tree]
 source = "device:dts/tb520fu.dts"
@@ -127,6 +134,8 @@ kernel_args = [
   "no-lc=1",
   "timebase-hz=24000000",
   "timebase-user=1",
+  "kern.maxvnodes=65536",
+  "kt_fixed_zones=120",
   "tb520fu-gop=1",
   "offline-legacy-gop=1",
   "offline-legacy-validate=1",
@@ -139,6 +148,10 @@ kernel_args = [
   "vsync=60",
   "vsync-fixed=1",
   "fb-half=2",
+  "gpu-power=9",
+  "gpu-metal=1",
+  "gpu-addon=1",
+  "gpu-stock-dvfs=1",
   "-noprogress",
 ]
 

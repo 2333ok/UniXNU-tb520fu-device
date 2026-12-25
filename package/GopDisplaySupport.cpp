@@ -369,20 +369,12 @@ OSObject *native_legacy_ioav_color(uint32_t standardType, uint32_t depth, uint32
 }
 
 /* Strong static-kernel defaults for optional weak_import hooks in NativeLegacyDisplay.cpp
- * so arm64e ld64 emits zero DYLD_CHAINED_IMPORTs (remove each stub when its driver lands). */
+ * and Adreno740 so arm64e ld64 emits zero DYLD_CHAINED_IMPORTs.
+ * All native_adreno_* display/fence hooks are now provided by libTb520fuA750.a. */
 void sheng_gpu_note_display_wait(void) {}
 int sheng_dpu_vblank_register(void (*)(void *), void *) { return -1; }
 void sheng_dpu_vblank_arm(bool) {}
 uint64_t sheng_dpu_vblank_last_abs(void) { return 0; }
-bool native_adreno_both_rings_fences(uint32_t *, uint32_t *, uint32_t *, uint32_t *) { return false; }
-bool native_adreno_fences(uint32_t *, uint32_t *) { return false; }
-bool native_adreno_fences_detail(uint32_t *, uint32_t *, uint32_t *) { return false; }
-bool native_adreno_surface_fence(uint64_t, uint64_t, uint64_t, void *) { return false; }
-void native_adreno_register_display_wake(void (*)(void *), void *) {}
-void native_adreno_arm_display_watch(uint32_t, uint32_t, uint32_t, bool) {}
-void native_adreno_disarm_display_watch(void) {}
-bool native_adreno_ring_done_lockfree(uint32_t[2], uint32_t *) { return false; }
-void native_adreno_scanout_released(void) {}
 bool native_dpu_ubwc_ready(void) { return false; }
 void native_dpu_set_scanout_slot(unsigned, uint64_t) {}
 bool native_dpu_retain_ubwc_companion(uint64_t, IOMemoryDescriptor **, uint64_t *, uint32_t *, uint32_t *, uint32_t *) { return false; }
@@ -393,6 +385,4 @@ IOReturn sheng_backlight_set_level(int32_t) { return kIOReturnUnsupported; }
 IOReturn qcom_dsi_backlight_set_nits(int32_t) { return kIOReturnUnsupported; }
 void sheng_display_standby_notify(bool) {}
 void sheng_display_standby_wait_awake(void) {}
-int native_gpu_trace_enabled(void) { return 0; }
-void native_gpu_trace_record(uint32_t, uint32_t, const uint64_t *, uint32_t) {}
 }
