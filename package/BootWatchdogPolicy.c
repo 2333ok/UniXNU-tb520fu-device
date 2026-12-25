@@ -13,6 +13,7 @@
 #include <pexpert/pexpert.h>
 
 volatile int tb520fu_watchdog_policy_status = -1;
+extern void tb710fu_cdc_notify_root_ready(void);
 
 static const char policy_head[] =
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -70,6 +71,7 @@ native_boot_watchdog_policy_apply(proc_t p, user_addr_t scratch)
 
     if (!enabled && !jobs[0]) {
         tb520fu_watchdog_policy_status = 0;
+        tb710fu_cdc_notify_root_ready();
         return 0;
     }
 
@@ -179,5 +181,6 @@ done:
     }
     tb520fu_watchdog_policy_status = error;
     printf("TB520FU boot-policy: disable-watchdogd=%u status=%d\n", enabled, error);
+    tb710fu_cdc_notify_root_ready();
     return error;
 }

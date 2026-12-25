@@ -35,6 +35,7 @@
 void tb710fu_cdc_start(void);
 extern int vsnprintf(char *, size_t, const char *, va_list) __printflike(3, 0);
 extern void native_tb520fu_gop_display_start(void);
+extern void tb520fu_gop_display_report(void);
 extern void tb710fu_a750_start(void);
 extern void tb710fu_a750_report(void);
 extern volatile uint32_t armcpu_gic_ready;
@@ -838,6 +839,7 @@ static void cdc_shell_help(void)
 {
     cdc_log("TB520FU CDC SHELL: commands\n");
     cdc_log("  help        this text\n");
+    cdc_log("  disp        GopDisplay clients/swaps/transfers/retires\n");
     cdc_log("  gpu         A750 GPU bringup & submission status\n");
     cdc_log("  reboot      PSCI SYSTEM_RESET\n");
     cdc_log("  bootloader  reboot into fastboot\n");
@@ -862,6 +864,10 @@ static void cdc_exec_pending_cmd(void)
         (void)cdc_set_reboot_mode_sdam(0x01u, "recovery");
     } else if (cmd == 6u) {
         cdc_shell_help();
+        return;
+    } else if (cmd == 11u) {
+        cdc_log("TB520FU CDC: cmd=disp\n");
+        tb520fu_gop_display_report();
         return;
     } else if (cmd == 13u) {
         cdc_log("TB520FU CDC: cmd=gpu\n");
