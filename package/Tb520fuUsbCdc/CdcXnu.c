@@ -40,6 +40,19 @@ extern void tb710fu_a750_start(void);
 extern void tb710fu_a750_report(void);
 extern volatile uint32_t armcpu_gic_ready;
 extern volatile uint64_t armcpu_timer_interrupts;
+extern volatile uint64_t armcpu_ipi_interrupts;
+extern volatile uint64_t armcpu_ipi_sent;
+extern volatile uint64_t armcpu_irq_long_drains;
+extern volatile uint32_t armcpu_irq_drain_most;
+extern volatile uint32_t armcpu_smp_requested;
+extern volatile uint32_t armcpu_smp_running;
+extern volatile uint32_t armcpu_cpu_init_completed;
+extern volatile uint32_t armcpu_smp_step[16];
+extern volatile uint32_t armcpu_smp_fail[16];
+extern volatile int32_t armcpu_smp_psci_rc[16];
+extern volatile uint32_t armcpu_core_timer[16];
+extern volatile uint32_t armcpu_core_sgi[16];
+extern unsigned armcpu_stats_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
 extern kern_return_t armcpu_spi_attach(uint32_t intid, bool edge,
     void (*handler)(void *), void *context, uint32_t *readback, uint64_t *router);
 extern kern_return_t armcpu_spi_mask(uint32_t intid, bool masked);
@@ -835,12 +848,42 @@ static int cdc_set_reboot_mode_sdam(uint8_t mode, const char *label)
     return w1;
 }
 
+static void cdc_report_cores(void)
+{
+    cdc_log("TB520FU SMP: req=%u run=%u edge=%u tmr=%llu ipi=%llu/%llu drains=%llu(max=%u)\n",
+            armcpu_smp_requested, armcpu_smp_running, armcpu_cpu_init_completed,
+            (unsigned long long)armcpu_timer_interrupts,
+            (unsigned long long)armcpu_ipi_interrupts,
+            (unsigned long long)armcpu_ipi_sent,
+            (unsigned long long)armcpu_irq_long_drains,
+            armcpu_irq_drain_most);
+    cdc_log("TB520FU SMP: step=%u,%u,%u,%u,%u,%u,%u,%u fail=%u,%u,%u,%u,%u,%u,%u,%u\n",
+            armcpu_smp_step[0], armcpu_smp_step[1], armcpu_smp_step[2], armcpu_smp_step[3],
+            armcpu_smp_step[4], armcpu_smp_step[5], armcpu_smp_step[6], armcpu_smp_step[7],
+            armcpu_smp_fail[0], armcpu_smp_fail[1], armcpu_smp_fail[2], armcpu_smp_fail[3],
+            armcpu_smp_fail[4], armcpu_smp_fail[5], armcpu_smp_fail[6], armcpu_smp_fail[7]);
+    cdc_log("TB520FU SMP: tmr=%u,%u,%u,%u,%u,%u,%u,%u sgi=%u,%u,%u,%u,%u,%u,%u,%u\n",
+            armcpu_core_timer[0], armcpu_core_timer[1], armcpu_core_timer[2], armcpu_core_timer[3],
+            armcpu_core_timer[4], armcpu_core_timer[5], armcpu_core_timer[6], armcpu_core_timer[7],
+            armcpu_core_sgi[0], armcpu_core_sgi[1], armcpu_core_sgi[2], armcpu_core_sgi[3],
+            armcpu_core_sgi[4], armcpu_core_sgi[5], armcpu_core_sgi[6], armcpu_core_sgi[7]);
+    if (!armcpu_stats_row) return;
+    char row[384];
+    for (unsigned i = 0u; i < 33u; ++i) {
+        const unsigned length = armcpu_stats_row(i, row, sizeof(row));
+        if (!length || length >= sizeof(row)) break;
+        row[length] = '\n';
+        tb710fu_cdc_log_tap_append(row, length + 1u);
+    }
+}
+
 static void cdc_shell_help(void)
 {
     cdc_log("TB520FU CDC SHELL: commands\n");
     cdc_log("  help        this text\n");
     cdc_log("  disp        GopDisplay clients/swaps/transfers/retires\n");
     cdc_log("  gpu         A750 GPU bringup & submission status\n");
+    cdc_log("  cores       SMP core bringup, timer, IPI, idle stats\n");
     cdc_log("  reboot      PSCI SYSTEM_RESET\n");
     cdc_log("  bootloader  reboot into fastboot\n");
     cdc_log("  recovery    reboot into recovery\n");
@@ -872,6 +915,10 @@ static void cdc_exec_pending_cmd(void)
     } else if (cmd == 13u) {
         cdc_log("TB520FU CDC: cmd=gpu\n");
         tb710fu_a750_report();
+        return;
+    } else if (cmd == 21u) {
+        cdc_log("TB520FU CDC: cmd=cores\n");
+        cdc_report_cores();
         return;
     } else {
         return;
@@ -1528,6 +1575,15 @@ static void cdc_worker(void *argument, wait_result_t wait_result)
         thread_block(THREAD_CONTINUE_NULL);
     }
     cdc_log("TB710FU CDC: image %s\n", TB710FU_CDC_IMAGE);
+    cdc_log("TB520FU SMP: boot req=%u run=%u edge=%u tmr=%llu ipi=%llu/%llu drains=%llu(max=%u) step=%u,%u,%u,%u,%u,%u,%u,%u\n",
+            armcpu_smp_requested, armcpu_smp_running, armcpu_cpu_init_completed,
+            (unsigned long long)armcpu_timer_interrupts,
+            (unsigned long long)armcpu_ipi_interrupts,
+            (unsigned long long)armcpu_ipi_sent,
+            (unsigned long long)armcpu_irq_long_drains,
+            armcpu_irq_drain_most,
+            armcpu_smp_step[0], armcpu_smp_step[1], armcpu_smp_step[2], armcpu_smp_step[3],
+            armcpu_smp_step[4], armcpu_smp_step[5], armcpu_smp_step[6], armcpu_smp_step[7]);
     const int ready = cdc_prepare(&gCdc);
     __atomic_store_n(&gSmmuSettled, 1u, __ATOMIC_RELEASE);
     cdc_log("TB710FU CDC: stage=%s failure=%s\n", gStage,
