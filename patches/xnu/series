@@ -7,3 +7,5 @@
 0007-source-storage-start.patch
 0008-lockdown-mode-state-public.patch
 0009-macos27-services-and-watchdog.patch
+0010-adreno-pmap-user-mappings.patch
+0011-scanout-writecombine.patch
