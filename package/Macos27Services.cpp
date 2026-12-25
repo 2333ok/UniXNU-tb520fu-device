@@ -28,6 +28,9 @@ extern "C" IOService *native_aes_allocate(void);
 extern "C" void tb520fu_ethernet_probe(void);
 extern "C" void tb710fu_a750_prepare_firmware(void);
 extern "C" void native_tb520fu_gop_display_start(void);
+#if defined(XNU_TB520FU_CDC) && XNU_TB520FU_CDC
+extern "C" int tb710fu_cdc_owns_display(void);
+#endif
 extern "C" volatile uint32_t native_aes_kat_status;
 extern "C" volatile uint32_t native_aes_registered;
 extern "C" volatile uint32_t native_aes_interface_status;
@@ -263,7 +266,15 @@ extern "C" void native_tb520fu_services_start(void)
     tb710fu_a750_prepare_firmware();
 
     tb520fu_ethernet_probe();
+#if defined(XNU_TB520FU_CDC) && XNU_TB520FU_CDC
+    if (tb710fu_cdc_owns_display()) {
+        printf("TB520FU Services: A750/GopDisplay deferred to USB CDC-ACM worker\n");
+    } else {
+        native_tb520fu_gop_display_start();
+    }
+#else
     native_tb520fu_gop_display_start();
+#endif
 
     resources->release();
 }

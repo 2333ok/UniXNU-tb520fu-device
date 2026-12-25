@@ -9,3 +9,4 @@
 0009-macos27-services-and-watchdog.patch
 0010-adreno-pmap-user-mappings.patch
 0011-scanout-writecombine.patch
+0012-debug-usb-cdc-serial.patch
