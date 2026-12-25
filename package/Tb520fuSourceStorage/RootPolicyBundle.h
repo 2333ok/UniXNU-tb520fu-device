@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Derived from UniXNU-tb710fu package/Tb710fuSourceStorage/RootPolicyBundle.h
-// (VROOTB01 v1 layout from UniXNU-sheng@1108068537d5396edb2c63b2f8c6f5b97b0a4bbc).
 #ifndef TB520FU_ROOT_POLICY_BUNDLE_H
 #define TB520FU_ROOT_POLICY_BUNDLE_H
 
@@ -8,6 +6,8 @@
 #include <stdint.h>
 #include "verified_root.h"
 
+// VROOTB01 v1 layout from UniXNU-sheng@1108068537d5396edb2c63b2f8c6f5b97b0a4bbc,
+// package/SourceRootPolicies.cpp. This helper never maps or owns its input.
 namespace tb520fu {
 
 static constexpr size_t kRootPolicyLimit = 16;
@@ -39,9 +39,12 @@ static inline bool rootPolicyHandoffRange(uint64_t physical, uint64_t length)
            length <= kRootPolicyBundleLimit && physical <= UINT64_MAX - length;
 }
 
+// The caller must keep bytes immutable for this call and the result's lifetime.
+// Validate the entire table before invoking the authentication callback. No
+// candidate pointers escape until every callback succeeds; failure clears out.
 static inline bool openRootPolicyBundle(const uint8_t *bytes, size_t length,
-                                        RootPolicyAuthenticate authenticate, void *context,
-                                        RootPolicyBundle *out)
+                                       RootPolicyAuthenticate authenticate, void *context,
+                                       RootPolicyBundle *out)
 {
     if (!out) return false;
     *out = {};
@@ -58,6 +61,8 @@ static inline bool openRootPolicyBundle(const uint8_t *bytes, size_t length,
     for (size_t i = 0; i < count; ++i) {
         const uint64_t offset = rootPolicyRead64(bytes + 32 + i * 16);
         const uint64_t size = rootPolicyRead64(bytes + 40 + i * 16);
+        // cursor <= length, so this subtraction and the subsequent addition
+        // cannot wrap even when the untrusted 64-bit fields are UINT64_MAX.
         if (offset != cursor || size < kRootPolicySignedHeaderBytes || size > length - cursor)
             return false;
         candidate.policies[i] = {bytes + cursor, size};

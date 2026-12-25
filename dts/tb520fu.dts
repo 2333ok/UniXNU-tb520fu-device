@@ -103,4 +103,12 @@
         clock-frequency = <19200000>;
         unixnu,adt-name = "timer";
     };
+
+    /* Verified on HA2437CC live.dts: ufshc@1d84000, SPI 0x109 (265), SMMU SID 0x60. */
+    ufshc: ufshc@1d84000 {
+        compatible = "qcom,sm8650-ufshc", "qcom,ufshc";
+        reg = <0x0 0x1d84000 0x0 0x3000>;
+        interrupts = <0 265 4>;
+        unixnu,adt-name = "ufshc";
+    };
 };

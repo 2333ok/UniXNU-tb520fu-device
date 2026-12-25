@@ -21,6 +21,9 @@ include = [
   "DarwinBoot",
   "GopFramebuffer",
   "AppleKeyStoreState",
+  "RamBlock",
+  "VirtioMmioBlock",
+  "VerifiedRoot",
 ]
 
 [kernel]
@@ -40,8 +43,13 @@ archives = [
   "device:scripts/build-tb520fu-armcpu-weak.py",
   "component:SoftwareAES",
   "component:AppleKeyStoreState",
+  "device:scripts/build-tb520fu-source-storage.py",
   "build-libpthread-kernel.py",
 ]
+
+[kernel.embedded_components]
+RamBlock = "device:scripts/build-tb520fu-source-storage.py"
+VirtioMmioBlock = "device:scripts/build-tb520fu-source-storage.py"
 
 [device_tree]
 source = "device:dts/tb520fu.dts"
@@ -89,6 +97,7 @@ volume = "TB520FU"
 size_mib = 192
 loader = "firmware"
 title = "UniXNU TB520FU"
+root_policies = "{tree}/build/tb520fu-source-storage/root-policies.bin"
 kernel_args = [
   "-v",
   "vc-text=1",
@@ -98,10 +107,15 @@ kernel_args = [
   "window-auto=0",
   "use_contiguous_hint=0",
   "kc-segment-release=0",
+  "native-source-storage=1",
+  "native-ufs-root=1",
+  "apfs-boot-shim=1",
   "aks=1",
   "aks-sls=3",
   "aks-data-identity=2",
   "data-persist=2",
+  "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd",
+  "no-lc=1",
   "timebase-hz=24000000",
 ]
 
@@ -115,6 +129,11 @@ gpu_backend = "native"
 [adt.chosen.u32]
 # SM8650 has no Apple CTRR; ml_unsafe_kernel_text_init requires this /chosen property.
 kernel-ctrr-to-be-enabled = 0
+
+[adt.defaults.u32]
+# SM8650 has no Apple PMGR; AMFI reads /defaults/vmm-present directly while userspace
+# daemons listed in vmm-hide receive 0 via macos-vmm-present-proc-filter.patch.
+vmm-present = 1
 
 [adt.chosen.bytes]
 # Empty valid v2 SCfg header avoids 5s synchronous MobileGestalt wait.
@@ -135,3 +154,5 @@ unique_chip_id = "required"
 owned_memory_size = "0x180000000"
 owned_memory_excluded_ranges = 64
 owned_memory_outside_ranges = 64
+packed_data_ramdisk = true
+persistent_data = true
