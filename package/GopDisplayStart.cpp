@@ -19,6 +19,7 @@
 #include <pexpert/pexpert.h>
 #include <ptrauth.h>
 #include <kern/debug.h>
+#include <kern/thread.h>
 #include "GopDisplayTraits.h"
 #include "OriginalLegacyFramebufferABI.h"
 
@@ -209,7 +210,9 @@ void attach_gop_device_tree(IOService *provider)
 bool wait_for_surface_root(void)
 {
     for (unsigned attempt = 1; attempt <= 6; attempt++) {
-        (void)OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");
+        if (attempt >= 2) {
+            (void)OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");
+        }
         OSDictionary *matching = OSDictionary::withCapacity(1);
         OSString *core = OSString::withCString("IOCoreSurfaceRoot");
         OSString *root = OSString::withCString("IOSurfaceRoot");
@@ -230,6 +233,116 @@ bool wait_for_surface_root(void)
         if (attempt < 6) IOSleep(1000);
     }
     return false;
+}
+
+void gopDisplayWorker(void *, wait_result_t)
+{
+    /* Wait briefly so bsd_init finishes APFS/NativeUfs/IOBSDInit without contention
+     * before matching IOSurfaceRoot and starting IOMobileFramebuffer. */
+    uint32_t settleMs = 1500;
+    PE_parse_boot_argn("tb520fu-gop-settle", &settleMs, sizeof(settleMs));
+    if (settleMs > 10000) settleMs = 10000;
+    if (settleMs) IOSleep(settleMs);
+
+    const OSSymbol *name = OSSymbol::withCString("IOMobileFramebufferLegacy");
+    const OSMetaClass *meta = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
+    if (!meta) {
+        (void)OSKextLoadKextWithIdentifier("com.apple.iokit.IOMobileGraphicsFamily");
+        meta = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
+    }
+    OSSafeReleaseNULL(name);
+    if (!meta || meta->getClassSize() != TB520FU_GOP_INSTANCE_SIZE) {
+        printf("TB520FU GopDisplay: IOMobileFramebufferLegacy unavailable or size mismatch\n");
+        thread_terminate(current_thread());
+        return;
+    }
+
+    uintptr_t metaclass = (uintptr_t)meta;
+    uintptr_t slide = metaclass - (uintptr_t)TB520FU_GOP_METACLASS_VA;
+    uintptr_t vtable = (uintptr_t)TB520FU_GOP_VTABLE_VA + slide;
+    if (!legacyVtableLooksReviewed(vtable)) {
+        thread_terminate(current_thread());
+        return;
+    }
+
+    gLegacyParent = meta;
+    gLegacyVtable = vtable;
+
+    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if (!handle) {
+        thread_terminate(current_thread());
+        return;
+    }
+    tb520fu_gop_meta_init();
+    if (OSMetaClass::postModLoad(handle) != kOSReturnSuccess) {
+        thread_terminate(current_thread());
+        return;
+    }
+
+    OSDictionary *matching = IOService::serviceMatching("IOResources");
+    IOService *resources = matching ? IOService::waitForMatchingService(matching, 5000000000ULL) : nullptr;
+    OSSafeReleaseNULL(matching);
+    if (!resources) {
+        thread_terminate(current_thread());
+        return;
+    }
+
+    IOService *provider = publish_gop_memory(resources);
+    if (!provider) {
+        resources->release();
+        thread_terminate(current_thread());
+        return;
+    }
+    attach_gop_device_tree(provider);
+
+    IOService *display = native_legacy_display_allocate();
+    if (!display) {
+        resources->release();
+        thread_terminate(current_thread());
+        return;
+    }
+    display->retain();
+    display->release();
+    if (!display->init()) {
+        display->release();
+        resources->release();
+        thread_terminate(current_thread());
+        return;
+    }
+
+    display->setProperty("IOClass", "IOMobileFramebuffer");
+    display->setProperty("IOMatchCategory", "IOMobileFramebuffer");
+    display->setProperty("IOProviderClass", provider->getMetaClass()->getClassName());
+    display->setName("IOMobileFramebuffer");
+    if (OSData *edid = tb520fu_display_edid()) {
+        display->setProperty("NativeDisplayEDID", edid);
+        edid->release();
+    }
+
+    if (!display->attach(provider)) {
+        printf("TB520FU GopDisplay: attach failed\n");
+        display->release();
+        resources->release();
+        thread_terminate(current_thread());
+        return;
+    }
+    if (!wait_for_surface_root()) {
+        printf("TB520FU GopDisplay: IOSurfaceRoot unavailable\n");
+        display->release();
+        resources->release();
+        thread_terminate(current_thread());
+        return;
+    }
+
+    if (display->start(provider)) {
+        display->registerService();
+        printf("TB520FU GopDisplay: registered IOMobileFramebuffer\n");
+    } else {
+        printf("TB520FU GopDisplay: display start failed\n");
+    }
+    display->release();
+    resources->release();
+    thread_terminate(current_thread());
 }
 } // namespace
 
@@ -335,75 +448,10 @@ extern "C" void native_tb520fu_gop_display_start(void)
     PE_parse_boot_argn("tb520fu-gop", &enabled, sizeof(enabled));
     if (enabled != 1) return;
 
-    const OSSymbol *name = OSSymbol::withCString("IOMobileFramebufferLegacy");
-    const OSMetaClass *meta = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
-    if (!meta) {
-        (void)OSKextLoadKextWithIdentifier("com.apple.iokit.IOMobileGraphicsFamily");
-        meta = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
+    thread_t thread = nullptr;
+    if (kernel_thread_start(gopDisplayWorker, nullptr, &thread) == KERN_SUCCESS) {
+        thread_deallocate(thread);
+    } else {
+        printf("TB520FU GopDisplay: failed to spawn display worker thread\n");
     }
-    OSSafeReleaseNULL(name);
-    if (!meta || meta->getClassSize() != TB520FU_GOP_INSTANCE_SIZE) {
-        printf("TB520FU GopDisplay: IOMobileFramebufferLegacy unavailable or size mismatch\n");
-        return;
-    }
-
-    uintptr_t metaclass = (uintptr_t)meta;
-    uintptr_t slide = metaclass - (uintptr_t)TB520FU_GOP_METACLASS_VA;
-    uintptr_t vtable = (uintptr_t)TB520FU_GOP_VTABLE_VA + slide;
-    if (!legacyVtableLooksReviewed(vtable)) return;
-
-    gLegacyParent = meta;
-    gLegacyVtable = vtable;
-
-    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
-    if (!handle) return;
-    tb520fu_gop_meta_init();
-    if (OSMetaClass::postModLoad(handle) != kOSReturnSuccess) return;
-
-    OSDictionary *matching = IOService::serviceMatching("IOResources");
-    IOService *resources = matching ? IOService::waitForMatchingService(matching, 5000000000ULL) : nullptr;
-    OSSafeReleaseNULL(matching);
-    if (!resources) return;
-
-    IOService *provider = publish_gop_memory(resources);
-    if (!provider) {
-        resources->release();
-        return;
-    }
-    attach_gop_device_tree(provider);
-
-    IOService *display = native_legacy_display_allocate();
-    if (!display) {
-        resources->release();
-        return;
-    }
-    display->retain();
-    display->release();
-    if (!display->init()) {
-        display->release();
-        resources->release();
-        return;
-    }
-
-    display->setProperty("IOClass", "IOMobileFramebuffer");
-    display->setProperty("IOMatchCategory", "IOMobileFramebuffer");
-    display->setProperty("IOProviderClass", provider->getMetaClass()->getClassName());
-    display->setName("IOMobileFramebuffer");
-    if (OSData *edid = tb520fu_display_edid()) {
-        display->setProperty("NativeDisplayEDID", edid);
-        edid->release();
-    }
-
-    if (!display->attach(provider) || !wait_for_surface_root()) {
-        display->release();
-        resources->release();
-        return;
-    }
-
-    if (display->start(provider)) {
-        display->registerService();
-        printf("TB520FU GopDisplay: registered IOMobileFramebuffer\n");
-    }
-    display->release();
-    resources->release();
 }
