@@ -6,3 +6,4 @@
 0006-iig-handler-pac-abi.patch
 0007-source-storage-start.patch
 0008-lockdown-mode-state-public.patch
+0009-macos27-services-and-watchdog.patch

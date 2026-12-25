@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Build libTb520fuMacos27Services.a for arm64e macOS 27.3.
+
+Compiles upstream AppleKeyStoreState and SoftwareAES (with deferred IOKit
+metaclass constructors and dynamic IOAESAccelerator parent binding), plus
+AppleKeyStoreHooks.cpp, Tb520fuEthernet.cpp, BootWatchdogPolicy.c, and
+Macos27Services.cpp.
+"""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_helper(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def defer_constructor(obj, late, init_sym):
+    data = bytearray(obj.read_bytes())
+    if struct.unpack_from('<I', data)[0] != 0xfeedfacf:
+        raise SystemExit(f'{obj}: not a 64-bit Mach-O object')
+    count = struct.unpack_from('<I', data, 16)[0]
+    symtab, renamed, offset = None, 0, 32
+    for _ in range(count):
+        command, size = struct.unpack_from('<II', data, offset)
+        if command == 0x19:
+            sections = struct.unpack_from('<I', data, offset + 64)[0]
+            for index in range(sections):
+                sec = offset + 72 + index * 80
+                if data[sec:sec + 16].rstrip(b'\0') == b'__mod_init_func':
+                    data[sec:sec + 16] = b'__mod_deferred\0\0'
+                    flags = struct.unpack_from('<I', data, sec + 64)[0]
+                    struct.pack_into('<I', data, sec + 64, flags & ~0xff)
+                    renamed += 1
+        elif command == 0x2:
+            symtab = struct.unpack_from('<IIII', data, offset + 8)
+        offset += size
+    if not renamed:
+        raise SystemExit(f'{obj}: expected __mod_init_func section missing')
+    if symtab is None:
+        raise SystemExit(f'{obj}: no LC_SYMTAB')
+    symoff, nsyms, stroff, _ = symtab
+    external = 0
+    for index in range(nsyms):
+        entry = symoff + index * 16
+        string, n_type = struct.unpack_from('<IB', data, entry)
+        name = bytes(data[stroff + string:]).split(b'\0', 1)[0]
+        if name == init_sym.encode():
+            struct.pack_into('<B', data, entry + 4, n_type | 0x01)
+            external += 1
+    if not external:
+        raise SystemExit(f'{obj}: deferred constructor symbol {init_sym} not found')
+    late.write_bytes(bytes(data))
+
+
+def compile_command(record, source, output, includes, extra):
+    arguments = record['arguments']
+    command = [arguments[0]]
+    for inc in includes:
+        command.extend(['-I', str(inc)])
+    index = 1
+    replaced = False
+    while index < len(arguments):
+        value = arguments[index]
+        if value == record['file']:
+            command.append(str(source))
+            replaced = True
+        elif value == '-o':
+            command.extend(['-o', str(output)])
+            index += 1
+        elif value in ('-MF', '-MT', '-MQ', '-MJ'):
+            index += 1
+        elif value in ('-MD', '-MMD', '-MP'):
+            pass
+        elif value == '-Xclang' and index + 1 < len(arguments) and arguments[index + 1].startswith('-W'):
+            index += 1
+        elif not value.startswith('-W'):
+            command.append(value)
+        index += 1
+    if not replaced:
+        raise SystemExit(f'Compile record missing source argument for {source.name}')
+    command += ['-Wall', '-Wextra', '-Wno-unused-parameter', '-mgeneral-regs-only']
+    if source.suffix != '.c':
+        command += ['-Wno-c99-designator', '-Wno-reorder-init-list',
+                    '-Wno-deprecated-enum-enum-conversion', '-Wno-unnecessary-virtual-specifier']
+    command += list(extra)
+    return command
+
+
+def main():
+    device = Path(os.environ['UNIXNU_DEVICE']).resolve()
+    tree = Path.cwd().resolve()
+    target = load_helper('kernel_target', tree / 'scripts/kernel_target.py')
+
+    aks_dir = (tree / 'drivers/AppleKeyStoreState').resolve()
+    aes_dir = (tree / 'drivers/SoftwareAES').resolve()
+
+    out_dir = tree / 'build/tb520fu-macos27-services'
+    out_dir.mkdir(parents=True, exist_ok=True)
+    archive = out_dir / 'libTb520fuMacos27Services.a'
+    archive.unlink(missing_ok=True)
+
+    records = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837'
+    cpp_rec = json.loads((records / 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json').read_text().strip().rstrip(','))
+    bsd_rec = json.loads((records / 'bsd/DEVELOPMENT/bsd_init.o.json').read_text().strip().rstrip(','))
+
+    osx = out_dir / 'macos-target.h'
+    osx.write_text('#include <TargetConditionals.h>\n#undef TARGET_OS_OSX\n#define TARGET_OS_OSX 1\n')
+
+    # Generate build-local OriginalAESABI.h & NativeAES.cpp bound dynamically to the
+    # live 26C5035r IOAESAccelerator metaclass (0x120) without emitting duplicate symbols.
+    orig_abi = (aes_dir / 'OriginalAESABI.h').read_text()
+    abi_text = orig_abi.replace(
+        'class IOCryptoAccelerator : public IOService {',
+        'class __attribute__((visibility("hidden"))) IOCryptoAccelerator : public IOService {',
+        1,
+    ).replace(
+        'class IOAESAccelerator : public IOCryptoAccelerator {',
+        'class __attribute__((visibility("hidden"))) IOAESAccelerator : public IOCryptoAccelerator {',
+        1,
+    ).replace(
+        'OSDeclareDefaultStructors(IOCryptoAccelerator)',
+        'protected:\n  IOCryptoAccelerator(const OSMetaClass *meta) : IOService(meta) {}\n  ~IOCryptoAccelerator() override = default;',
+        1,
+    ).replace(
+        'OSDeclareDefaultStructors(IOAESAccelerator)',
+        'protected:\n  IOAESAccelerator(const OSMetaClass *meta) : IOCryptoAccelerator(meta) { memset(originalFields, 0, sizeof(originalFields)); }\n  ~IOAESAccelerator() override = default;',
+        1,
+    )
+    for decl in (
+        'bool start(IOService *) override;',
+        'IOWorkLoop *getWorkLoop() const override;',
+        'IOReturn callPlatformFunction(const OSSymbol *, bool, void *, void *, void *, void *) override;',
+        'virtual const char *getAlgorithmName();',
+        'const char *getAlgorithmName() override;',
+        'virtual IOReturn performAES(void *, void *, task_t, unsigned long long, IOAESIV *,\n                             IOAESOperation, IOAESKeyData *, IOAESCompletion, void *);',
+        'virtual IOReturn performAES(IOMemoryDescriptor *, IOMemoryDescriptor *, unsigned long long,\n                             IOAESIV *, IOAESOperation, IOAESKeyData *, unsigned long long,\n                             unsigned long long, IOAESCompletion, void *);',
+        'virtual bool isKeySupported(unsigned);',
+        'virtual unsigned getSupportedOptions();',
+        'virtual IOReturn performAESQuantum(IOAESAcceleratorCommand *);',
+        'virtual void completeAESQuantum(IOAESAcceleratorCommand *);',
+        'virtual IOReturn performImmediateAES(IOAESAcceleratorCommand *);',
+        'virtual void disableHardwareKey(unsigned);',
+        'virtual void createSpecialKeys();',
+        'virtual IOReturn _queueLocked(IOAESAcceleratorCommand *);',
+        'virtual void _startCommand();',
+        'virtual void _completeAES(IOAESAcceleratorCommand *);',
+    ):
+        if decl not in abi_text:
+            raise SystemExit(f'OriginalAESABI.h changed; missing: {decl}')
+        abi_text = abi_text.replace(decl, decl[:-1] + ' = 0;')
+    (out_dir / 'OriginalAESABI.h').write_text(abi_text)
+
+    orig_aes = (aes_dir / 'NativeAES.cpp').read_text()
+    anchor_methods = ('  IOReturn performAES(IOMemoryDescriptor *, IOMemoryDescriptor *, unsigned long long,\n'
+                      '                     IOAESIV *, IOAESOperation, IOAESKeyData *, unsigned long long,\n'
+                      '                     unsigned long long, IOAESCompletion, void *) override;')
+    if orig_aes.count(anchor_methods) != 1:
+        raise SystemExit('NativeAES.cpp class declaration changed')
+    hw_overrides = anchor_methods + '''
+  IOReturn performAESQuantum(IOAESAcceleratorCommand *) override { return kIOReturnUnsupported; }
+  void completeAESQuantum(IOAESAcceleratorCommand *) override {}
+  IOReturn performImmediateAES(IOAESAcceleratorCommand *) override { return kIOReturnUnsupported; }
+  void disableHardwareKey(unsigned) override {}
+  void createSpecialKeys() override {}
+  IOReturn _queueLocked(IOAESAcceleratorCommand *) override { return kIOReturnUnsupported; }
+  void _startCommand() override {}
+  void _completeAES(IOAESAcceleratorCommand *) override {}'''
+    macro_aes = 'OSDefineMetaClassAndStructors(NativeAES, IOAESAccelerator)'
+    if orig_aes.count(macro_aes) != 1:
+        raise SystemExit('NativeAES.cpp metaclass macro changed')
+    aes_binding = '''extern "C" const OSMetaClass *native_tb520fu_aes_parent(void);
+NativeAES::MetaClass NativeAES::gMetaClass;
+const OSMetaClass * const NativeAES::metaClass = &NativeAES::gMetaClass;
+const OSMetaClass * const NativeAES::superClass = &IOService::gMetaClass;
+NativeAES::NativeAES(const OSMetaClass *meta) : IOAESAccelerator(meta) {}
+NativeAES::~NativeAES() {}
+const OSMetaClass *NativeAES::getMetaClass() const { return &gMetaClass; }
+NativeAES::MetaClass::MetaClass()
+    : OSMetaClass("NativeAES", native_tb520fu_aes_parent(), sizeof(NativeAES)) {}
+OSDefineBasicStructors(NativeAES, IOAESAccelerator)
+OSDefineOperatorMethods(NativeAES)
+extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES); }'''
+    gen_aes = out_dir / 'NativeAES.cpp'
+    gen_aes.write_text(orig_aes.replace(anchor_methods, hw_overrides, 1).replace(macro_aes, aes_binding, 1))
+
+    # Generate Tb520fuEthernetSlots.h from the verified 26C5035r IONetworkingFamily fixture.
+    eth_abi = json.loads((device / 'scripts/net-ether-26C5035r.json').read_text())
+    eth_slots = eth_abi['slots']
+    eth_bindings = eth_abi['bindings']
+    eth_divs = ', '.join(f'{int(d, 16):#06x}' for _, d in eth_slots)
+    (out_dir / 'Tb520fuEthernetSlots.h').write_text(
+        '#pragma once\n'
+        '#include <stdint.h>\n'
+        f'#define TB520FU_ETH_METACLASS_VA {int(eth_bindings["__ZN20IOEthernetController10gMetaClassE"], 16):#x}ULL\n'
+        f'#define TB520FU_ETH_VTABLE_VA {int(eth_abi["vtable"], 16):#x}ULL\n'
+        f'#define TB520FU_ETH_C2_VA {int(eth_bindings["__ZN20IOEthernetControllerC2EPK11OSMetaClass"], 16):#x}ULL\n'
+        f'#define TB520FU_ETH_INSTANCE_SIZE {int(eth_abi["instance_size"], 16):#x}U\n'
+        f'#define TB520FU_ETH_SLOT_COUNT {len(eth_slots)}U\n'
+        f'static const uint16_t tb520fu_eth_slot_diversity[{len(eth_slots)}] = {{ {eth_divs} }};\n'
+    )
+
+    includes = [out_dir, aks_dir, aes_dir, tree / 'build/storage-abi/include',
+                tree / '.cache/xnu-work/osfmk', tree / '.cache/xnu-work/libkern',
+                tree / '.cache/xnu-work/bsd']
+    base_flags = ['-include', str(osx)]
+    sources = [
+        (aks_dir / 'NativeKeyStoreEvents.cpp', base_flags, cpp_rec),
+        (gen_aes, base_flags + ['-DNATIVE_AES_DARWIN26=1'], cpp_rec),
+        (device / 'package/AppleKeyStoreHooks.cpp', base_flags, cpp_rec),
+        (device / 'package/Tb520fuEthernet.cpp', base_flags, cpp_rec),
+        (device / 'package/Macos27Services.cpp', base_flags, cpp_rec),
+        (device / 'package/BootWatchdogPolicy.c', base_flags, bsd_rec),
+    ]
+    objects = []
+    for src, extra, rec in sources:
+        obj = out_dir / (src.stem + '.o')
+        cmd = compile_command(rec, src, obj, includes, extra)
+        res = subprocess.run(cmd, cwd=rec['directory'], text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        (out_dir / f'{src.stem}.log').write_text(res.stdout)
+        if res.returncode:
+            raise SystemExit(f'Compile failed for {src.name}:\n{res.stdout[-6000:]}')
+        target.check_object(obj.read_bytes(), src.name)
+        if src.name in ('NativeKeyStoreEvents.cpp', 'NativeAES.cpp'):
+            late = obj.with_suffix('.late.o')
+            defer_constructor(obj, late, '__GLOBAL__sub_I_' + src.name)
+            target.check_object(late.read_bytes(), src.name + ' deferred')
+            obj = late
+        objects.append(obj)
+
+    subprocess.run(['xcrun', 'libtool', '-static', '-o', str(archive), *[str(o) for o in objects]], check=True)
+    digest = sha(archive)
+    (out_dir / 'report.json').write_text(json.dumps({
+        'archive': str(archive),
+        'archive_sha256': digest,
+        'objects_sha256': {o.name: sha(o) for o in objects},
+    }, indent=2) + '\n')
+
+    # Invalidate link target when archive changes
+    link_target = records / 'mach.development.bcm2837.unstripped.noctf'
+    stamp = records / '.tb520fu-macos27-services-link-input.json'
+    stamp_text = json.dumps({'archive_sha256': digest}, indent=2) + '\n'
+    if not stamp.is_file() or stamp.read_text() != stamp_text:
+        link_target.unlink(missing_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', dir=records, prefix=stamp.name + '.', delete=False) as tf:
+            tmp = Path(tf.name)
+            tf.write(stamp_text)
+        os.replace(tmp, stamp)
+    print(f'== wrote {archive} ({archive.stat().st_size} bytes, {digest[:12]})')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
