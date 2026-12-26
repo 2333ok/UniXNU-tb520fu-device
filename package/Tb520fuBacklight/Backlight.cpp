@@ -52,13 +52,14 @@ struct Bus : lapis_qup::Bus {
 IOLock *pairLock;
 thread_call_t worker;
 unsigned requested, current;
-bool fault;
+bool fault, suspended;
+unsigned saved;
 
-Result transfer(unsigned target)
+Result transfer(unsigned target, bool transition=false)
 {
     Bus bus[2];
     if (!bus[0].open(0) || !bus[1].open(1)) return Result::unavailable;
-    return apply(bus, target, current);
+    return apply(bus, target, current, transition);
 }
 
 void update(thread_call_param_t context, thread_call_param_t)
@@ -66,7 +67,7 @@ void update(thread_call_param_t context, thread_call_param_t)
     auto *display = static_cast<IOService *>(context);
     IOLockLock(pairLock);
     unsigned target = __atomic_load_n(&requested, __ATOMIC_ACQUIRE);
-    if (!fault && target != current) {
+    if (!suspended && !fault && target != current) {
         Result result = transfer(target);
         if (result == Result::ok) {
             display->setProperty("LapisBacklightLevel", current, 32);
@@ -132,4 +133,19 @@ extern "C" void lapis_backlight_submit(uint64_t bits)
     unsigned level = swapLevel(bits);
     if (call && level && __atomic_exchange_n(&requested, level, __ATOMIC_ACQ_REL) != level)
         thread_call_enter(call);
+}
+
+// Sleep changes only the paired DACs under the existing SE6/SE7 lock.
+extern "C" void lapis_backlight_standby(bool sleep)
+{
+    if (!__atomic_load_n(&worker,__ATOMIC_ACQUIRE)) return;
+    IOLockLock(pairLock);
+    if (sleep!=suspended && !fault) {
+        if (sleep) saved=current;
+        unsigned level=__atomic_load_n(&requested,__ATOMIC_ACQUIRE);
+        auto rc=transfer(sleep?0:(level?level:saved),true);
+        if (rc==Result::ok) suspended=sleep;
+        else IOLog("lapis standby: DAC transition error %u\n",unsigned(rc));
+    }
+    IOLockUnlock(pairLock);
 }

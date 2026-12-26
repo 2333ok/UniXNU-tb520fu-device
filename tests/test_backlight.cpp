@@ -45,6 +45,9 @@ int main()
     assert(apply(pair, 80, level) == Result::unavailable);
     assert(pair[0].writes == 3 && pair[1].writes == 3);
     pair[1].value.hi++;
-    pair[0].failures = 5;
+    assert(apply(pair, 0, level, true) == Result::ok && !level);
+    assert(apply(pair, 0, level) == Result::unavailable);
+    assert(apply(pair, 586, level, true) == Result::ok && level==586);
+    pair[0].failures = pair[0].writes + 2;
     assert(apply(pair, 80, level) == Result::uncertain);
 }

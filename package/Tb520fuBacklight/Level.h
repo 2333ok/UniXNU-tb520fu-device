@@ -29,13 +29,13 @@ struct Dac {
 enum class Result { ok, unavailable, reverted, uncertain };
 
 template<class Bus>
-Result apply(Bus (&bus)[2], unsigned target, unsigned &actual)
+Result apply(Bus (&bus)[2], unsigned target, unsigned &actual, bool transition=false)
 {
     Dac old[2];
     if (!bus[0].read(old[0]) || !bus[1].read(old[1]) ||
-        !old[0].level() || old[0].level() != old[1].level()) return Result::unavailable;
+        (!transition && !old[0].level()) || old[0].level() != old[1].level()) return Result::unavailable;
     actual = old[0].level();
-    if (!target || target == actual) return Result::ok;
+    if ((!transition && !target) || target == actual) return Result::ok;
     Dac next[2];
     for (unsigned i = 0; i < 2; ++i) {
         tb520fu_ktz8866_encode_level(target, &next[i].lo, &next[i].hi);
