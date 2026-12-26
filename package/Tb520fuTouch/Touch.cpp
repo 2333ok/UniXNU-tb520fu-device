@@ -6,6 +6,7 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
+#include <kern/clock.h>
 #include <kern/thread.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSNumber.h>
@@ -303,18 +304,10 @@ tb520fu_nvt_chip chip;
 uint8_t tx[TB520FU_NVT_BULK_WRITE_CHUNK + 1], rx[64];
 const tb520fu_nvt_bus bus = {gpio_spi_xfer, [](void *, unsigned ms) { IOSleep(ms); }, nullptr};
 
-bool preparePanel(uint8_t *firmware)
+bool loadPanel(uint8_t *firmware, bool force)
 {
-    constexpr uintptr_t tlmm = 0x0f100000;
-    if (!map_region(tlmm + 48 * stride, 4 * stride, gSpiPins)) return false;
-    touch_setup_pins_gpio();
-    if (tb520fu_nvt_chip_init(&chip, &bus, tx, sizeof(tx), rx, sizeof(rx))) return false;
-    if (tb520fu_nvt_identify(&chip, 0) && tb520fu_nvt_identify(&chip, 1)) {
-        TOUCH_LOG("NT36532 identification failed\n");
-        return false;
-    }
     tb520fu_nvt_fw_info info{};
-    if (tb520fu_nvt_read_fw_info(&chip, chip.event_buf, &info)) {
+    if (force || tb520fu_nvt_read_fw_info(&chip, chip.event_buf, &info)) {
         tb520fu_nvt_dl_diag diag{};
         int rc = tb520fu_nvt_download_firmware(&chip, firmware, firmwareSize, &diag);
         if (rc || tb520fu_nvt_read_fw_info(&chip, chip.event_buf, &info)) {
@@ -327,15 +320,43 @@ bool preparePanel(uint8_t *firmware)
     return info.pid == 0x6081 && info.abs_x_max == 18400 && info.abs_y_max == 29440;
 }
 
-void poll()
+bool preparePanel(uint8_t *firmware)
+{
+    constexpr uintptr_t tlmm = 0x0f100000;
+    if (!map_region(tlmm + 48 * stride, 4 * stride, gSpiPins)) return false;
+    touch_setup_pins_gpio();
+    if (tb520fu_nvt_chip_init(&chip, &bus, tx, sizeof(tx), rx, sizeof(rx))) return false;
+    if (tb520fu_nvt_identify(&chip, 0) && tb520fu_nvt_identify(&chip, 1)) {
+        TOUCH_LOG("NT36532 identification failed\n");
+        return false;
+    }
+    return loadPanel(firmware, false);
+}
+
+void poll(uint8_t *firmware)
 {
     touch_state previous{}, next{};
     uint8_t raw[6 * TB520FU_NVT_MAX_CONTACTS], bytes[TB520FU_HID_TOUCH_BYTES];
-    unsigned failures = 0;
+    unsigned failures = 0, badFrames = 0;
+    uint64_t retryAfter = 0;
     for (;;) {
         IOSleep(previous.down ? 5 : 10);
         int n = tb520fu_nvt_read(&chip, chip.event_buf, raw, sizeof(raw));
         if (!n) n = touch_prepare(raw, sizeof(raw), &previous, &next, bytes);
+        // Only the six-byte recovery/watchdog signatures warrant a SRAM reload.
+        if (n != TB520FU_NVT_ERR_FRAME) {
+            badFrames = 0;
+        } else if (++badFrames >= 10) {
+            uint64_t now;
+            absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+            if (now >= retryAfter) {
+                TOUCH_LOG("controller recovery marker=%02x\n", raw[0]);
+                loadPanel(firmware, true);
+                absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+                retryAfter = now + 2000000000ull;
+                badFrames = 0;
+            }
+        }
         if (n < 0) {
             if (++failures < 5 || !previous.down) continue;
             // Bound a stuck drag when the controller stops producing valid frames.
@@ -354,8 +375,8 @@ void worker(void *arg, wait_result_t)
 {
     auto *firmware = static_cast<uint8_t *>(arg);
     bool ready = preparePanel(firmware);
+    if (ready && startHid()) poll(firmware);
     tb710fu_a750_addon_free(firmware, firmwareSize);
-    if (ready && startHid()) poll();
     if (gSpiPins.keep) gSpiPins.keep->release();
     TOUCH_LOG("initialization failed\n");
     thread_terminate(current_thread());
