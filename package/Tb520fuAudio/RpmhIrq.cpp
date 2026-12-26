@@ -43,3 +43,10 @@ extern "C" IOLock *lapis_apps_smmu_lock(void)
     static IOLock *lock = nullptr;
     return sharedLock(&lock);
 }
+
+// Serialize shared active RPMh TCS slot 2 transactions across board drivers.
+extern "C" IOLock *lapis_rpmh_tcs2_lock(void)
+{
+    static IOLock *lock = nullptr;
+    return sharedLock(&lock);
+}

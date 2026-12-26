@@ -39,6 +39,7 @@ extern "C" void lapis_adsp_run(void);
 extern "C" void tb520fu_pogo_start(void);
 extern "C" void tb520fu_wifi_start(void);
 extern "C" void tb520fu_bluetooth_probe(void);
+extern "C" void tb520fu_iris33_start(void) __attribute__((weak_import));
 extern "C" void tb710fu_a750_prepare_firmware(void);
 extern "C" void native_tb520fu_gop_display_start(void);
 #if defined(XNU_TB520FU_CDC) && XNU_TB520FU_CDC
@@ -386,6 +387,7 @@ extern "C" void native_tb520fu_services_start(void)
     if (battery && adsp == 2) lapis_adsp_run(); // Also poll when audio is disabled.
 
     tb520fu_ethernet_probe();
+    if (tb520fu_iris33_start) tb520fu_iris33_start();
 #if defined(XNU_TB520FU_CDC) && XNU_TB520FU_CDC
     if (tb710fu_cdc_owns_display()) {
         printf("TB520FU Services: A750/GopDisplay deferred to USB CDC-ACM worker\n");

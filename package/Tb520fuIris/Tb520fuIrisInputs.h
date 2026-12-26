@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Lenovo TB520FU (lapis, SM8650) Iris33 VPU hardware parameters verified against
+// inputs/tb520fu/device-dump/live.dtb and SteamOS-ARM-Port-TB520FU firmware-manifest.json.
+#pragma once
+
+#define TB520FU_IRIS_SHA256 { \
+    0xe8, 0x90, 0x37, 0x37, 0x27, 0x1d, 0x2f, 0x93, \
+    0xfc, 0x45, 0xc7, 0x10, 0x46, 0x08, 0x19, 0x4c, \
+    0x65, 0xb5, 0xac, 0x01, 0x6e, 0x98, 0xb7, 0x4d, \
+    0x78, 0xa8, 0x93, 0xda, 0x1d, 0xad, 0x69, 0xbc  \
+}
+
+#define TB520FU_IRIS_FILE_BYTES    2339528u
+#define TB520FU_IRIS_REGION_BASE   0x9bb00000u
+#define TB520FU_IRIS_REGION_BYTES  0x00800000u
+#define TB520FU_IRIS_VPU_BASE      0x0aa00000u
+#define TB520FU_IRIS_VPU_BYTES     0x000f0000u
+#define TB520FU_IRIS_COMMAND_SID   0x1940u
+#define TB520FU_IRIS_PIXEL_SID     0x1947u
+#define TB520FU_IRIS_COMMAND_IOVA  0x25800000u
+#define TB520FU_IRIS_COMMAND_BYTES 0xba800000u
+#define TB520FU_IRIS_PIXEL_IOVA    0x00100000u
+#define TB520FU_IRIS_PIXEL_BYTES   0xdff00000u
+#define TB520FU_IRIS_CP_BASE       0x01000000u
+#define TB520FU_IRIS_CP_BYTES      0x24800000u
+
+/* SM8650 apps-smmu@15000000 context bank GIC INTIDs (32 + SPI from live.dtb). */
+#define TB520FU_IRIS_CB_INTIDS { \
+    129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, \
+    145, 146, 147, 148, 149, 150, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, \
+    223, 224, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, \
+    361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, \
+    377, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, \
+    450, 451, 444, 453, 738, 455, 456, 457, 721, 722, 723, 724, 725, 726, 727, 728  \
+}

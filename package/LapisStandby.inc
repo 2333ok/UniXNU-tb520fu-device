@@ -26,11 +26,14 @@ static void restoreKeys()
 }
 static const armcpu_sleep_board platform={prepareSleep,powerPressed,restoreKeys,nullptr,0,nullptr,0};
 
+extern "C" void lapis_iris33_standby(bool entering) __attribute__((weak_import));
+
 static IOReturn powerNotice(void *,void *,natural_t message,IOService *,void *,vm_size_t)
 {
     auto *root=IOService::getPMRootDomain();
     if (message==kIOMessageSystemWillSleep) {
         IOLog("lapis standby: sleeping entries=%u\n",armcpu_sleep_stats.entries);
+        if (lapis_iris33_standby) lapis_iris33_standby(true);
         lapis_wifi_standby(true);
         lapis_backlight_standby(true);
         lapis_cpu_standby(true);

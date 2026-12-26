@@ -49,6 +49,7 @@ archives = [
   "device:scripts/build-tb520fu-macos27-services.py",
   "device:scripts/build-tb520fu-gop-display.py",
   "device:scripts/build-tb520fu-a750.py",
+  "device:scripts/build-tb520fu-iris.py",
   "build-libpthread-kernel.py",
 ]
 
