@@ -36,6 +36,7 @@ extern "C" void tb520fu_battery_start(void);
 extern "C" void tb710fu_adsp_probe(void);
 extern "C" void lapis_adsp_run(void);
 extern "C" void tb520fu_pogo_start(void);
+extern "C" void tb520fu_wifi_start(void);
 extern "C" void tb710fu_a750_prepare_firmware(void);
 extern "C" void native_tb520fu_gop_display_start(void);
 #if defined(XNU_TB520FU_CDC) && XNU_TB520FU_CDC
@@ -368,6 +369,7 @@ extern "C" void native_tb520fu_services_start(void)
     tb520fu_touch_start();
     tb520fu_keys_start();
     tb520fu_pogo_start();
+    tb520fu_wifi_start(); // Finish TCS1 rail votes before starting ADSP.
     // Register both clients before the DSP sends its one-shot GLINK OPENs.
     uint32_t battery = 0, adsp = 0;
     PE_parse_boot_argn("battery", &battery, sizeof battery);
