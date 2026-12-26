@@ -14,7 +14,16 @@ import time
 # socket so PowerShell never consumes terminal input or re-encodes SSH bytes.
 BRIDGE = r"""
 $ErrorActionPreference = 'Stop'
-$client = New-Object Net.Sockets.TcpClient('127.0.0.1',PORT)
+# WSL may publish a new localhost listener after this process starts.
+for ($n = 0; $n -lt 20; $n++) {
+    try {
+        $client = New-Object Net.Sockets.TcpClient('127.0.0.1',PORT)
+        break
+    } catch {
+        if ($n -eq 19) { throw }
+        Start-Sleep -Milliseconds 150
+    }
+}
 $client.NoDelay = $true
 $stream = $client.GetStream()
 $reader = New-Object IO.StreamReader($stream)
