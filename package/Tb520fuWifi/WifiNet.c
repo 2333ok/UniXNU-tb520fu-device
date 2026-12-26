@@ -5,20 +5,22 @@
 #include <net/bpf.h>
 
 enum { Slots=128, MaxFrame=1518 };
-static struct { unsigned len; unsigned char bytes[MaxFrame]; } queue[Slots];
-static unsigned producer,consumer,writing,enabled;
+static struct { unsigned len, generation; unsigned char bytes[MaxFrame]; } queue[Slots];
+static unsigned producer,consumer,writing,generation; // Only the worker advances this. Odd means link up.
 static ifnet_t interface;
 extern void tb520fu_wifi_link(int);
 
 void tb520fu_wifi_output(mbuf_t packet)
 {
-    if (!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE) ||
+    unsigned link=__atomic_load_n(&generation,__ATOMIC_ACQUIRE);
+    if (!(link&1) ||
         __atomic_exchange_n(&writing,1,__ATOMIC_ACQUIRE)) return;
     size_t n=mbuf_pkthdr_len(packet);
     unsigned p=__atomic_load_n(&producer,__ATOMIC_RELAXED);
     unsigned next=(p+1)%Slots;
     if (n>=14 && n<=MaxFrame && next!=__atomic_load_n(&consumer,__ATOMIC_ACQUIRE) &&
         !mbuf_copydata(packet,0,n,queue[p].bytes)) {
+        queue[p].generation=link;
         queue[p].len=(unsigned)n;
         __atomic_store_n(&producer,next,__ATOMIC_RELEASE);
     }
@@ -27,7 +29,13 @@ void tb520fu_wifi_output(mbuf_t packet)
 const unsigned char *tb520fu_wifi_front(unsigned *len)
 {
     unsigned c=__atomic_load_n(&consumer,__ATOMIC_RELAXED);
-    if (c==__atomic_load_n(&producer,__ATOMIC_ACQUIRE)) return 0;
+    // A producer may finish copying an old packet after the disconnect flush.
+    for (;;) {
+        if (c==__atomic_load_n(&producer,__ATOMIC_ACQUIRE)) return 0;
+        if (queue[c].generation==__atomic_load_n(&generation,__ATOMIC_ACQUIRE)) break;
+        c=(c+1)%Slots;
+        __atomic_store_n(&consumer,c,__ATOMIC_RELEASE);
+    }
     *len=queue[c].len;
     return queue[c].bytes;
 }
@@ -38,12 +46,13 @@ void tb520fu_wifi_pop(void)
 }
 int tb520fu_wifi_net(int up)
 {
+    if (up && !interface && ifnet_find_by_name("en0",&interface)) return 0;
+    if ((__atomic_load_n(&generation,__ATOMIC_RELAXED)&1u)!=(unsigned)!!up)
+        __atomic_add_fetch(&generation,1,__ATOMIC_RELEASE);
     if (!up) {
-        __atomic_store_n(&enabled,0,__ATOMIC_RELEASE);
         __atomic_store_n(&consumer,__atomic_load_n(&producer,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE);
     }
-    if (up && !interface && ifnet_find_by_name("en0",&interface)) return 0;
-    __atomic_store_n(&enabled,up,__ATOMIC_RELEASE);
+
     tb520fu_wifi_link(up);
     if (!up && interface) {
         ifnet_release(interface);
