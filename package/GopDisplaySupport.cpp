@@ -428,8 +428,10 @@ void native_legacy_vsync_observed(unsigned event, unsigned hz)
     if (event < 6) gVsyncObs[event] = gVsyncObs[event] + 1;
 }
 
+void lapis_dpu_report(void);
 void tb520fu_gop_display_report(void)
 {
+    lapis_dpu_report();
     printf("TB520FU GopDisplay: disp clients=%llu sub=%llu(st=%x r=%u p=%u) acc=%llu rej=%llu(r=%u) surf_rej=%llu "
            "frames=%llu xfer=%llu/%llu retire=%llu vsync=%llu ioav=%u modes=%02x "
            "vobs=%u:%llu/%llu/%llu/%llu/%llu\n",
@@ -554,9 +556,6 @@ OSObject *native_legacy_ioav_color(uint32_t standardType, uint32_t depth, uint32
  * and Adreno740 so arm64e ld64 emits zero DYLD_CHAINED_IMPORTs.
  * All native_adreno_* display/fence hooks are now provided by libTb520fuA750.a. */
 void sheng_gpu_note_display_wait(void) {}
-int sheng_dpu_vblank_register(void (*)(void *), void *) { return -1; }
-void sheng_dpu_vblank_arm(bool) {}
-uint64_t sheng_dpu_vblank_last_abs(void) { return 0; }
 bool native_dpu_ubwc_ready(void) { return false; }
 void native_dpu_set_scanout_slot(unsigned, uint64_t) {}
 bool native_dpu_retain_ubwc_companion(uint64_t, IOMemoryDescriptor **, uint64_t *, uint32_t *, uint32_t *, uint32_t *) { return false; }

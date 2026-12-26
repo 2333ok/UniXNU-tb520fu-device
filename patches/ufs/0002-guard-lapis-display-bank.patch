@@ -1,0 +1,24 @@
+--- a/NativeUfs.cpp
++++ b/NativeUfs.cpp
+@@ -1805,6 +1805,19 @@
+     // bank does not take the table or a check translation of 0xb8000000 does not come back identical.
+     const uint32_t found = native_ufs_dpu_smmu[4], smrSlot = found & 0xffffU, bank = found >> 16;
+-    if (scanout && found != 0xffffffffU && bank < banks && ((native_ufs_dpu_smmu[6] >> 16) & 3) == 0 && !(native_ufs_dpu_smmu[9] & 1) &&
+-        ((native_ufs_dpu_smmu[7] >> 16) & 3) == 1) {
++    // lapis live.dts and GOP handoff: both display SIDs use just one
++    // masked route to idle stage-1 bank 3. Refuse a shared or changed bank.
++    bool dedicated = found == 0x30003 && native_ufs_dpu_smmu[13] == found &&
++      native_ufs_dpu_smmu[5] == 0x80021c00 && native_ufs_dpu_smmu[6] == 3 &&
++      native_ufs_dpu_smmu[7] == 0x1f000 && native_ufs_dpu_smmu[8] == 1 &&
++      native_ufs_dpu_smmu[9] == 0xe0 && !(native_ufs_dpu_smmu[22] & kDpuFaults);
++    for (unsigned i = 0; dedicated && i < groups; ++i) {
++      if (i == smrSlot) continue;
++      const uint32_t entry = read32 (s, 0x800 + 4 * i);
++      if (!(entry & 0x80000000U)) continue;
++      const uint32_t compare = ~(entry >> 16) & 0x7fff;
++      if ((read32 (s, 0xc00 + 4 * i) & 0x300ff) == bank ||
++          !((entry ^ 0x1c00) & compare) || !((entry ^ 0x1c02) & compare)) dedicated = false;
++    }
++    if (scanout && dedicated && bank < banks) {
+       dpuEnable (s, s + (pages + bank) * 4096, bank, smrSlot, native_ufs_dpu_smmu[5], native_ufs_dpu_smmu[9]);
+     } else if (scanout) {

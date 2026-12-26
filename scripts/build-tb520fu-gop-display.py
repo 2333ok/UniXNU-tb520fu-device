@@ -152,6 +152,7 @@ def generate_abi_header(path, abi):
 // Generated from {FIXTURE} by scripts/build-tb520fu-gop-display.py. Do not edit.
 #pragma once
 #include <IOKit/IOService.h>
+#include "LapisScanout.h"
 #include <IOKit/IOUserClient.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSDictionary.h>
@@ -403,24 +404,19 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
             '        OriginalLegacyStateRequest request={1,0,0,1,1,{}};\n',
             '        OriginalLegacyStateRequest request={0,1,0,1,1,{}};\n',
         ),
-        # Break the vsync registration deadlock (from UniXNU-tb710fu): keep the 60 Hz
-        # software vblank tick armed continuously so WindowServer receives its first vblank
-        # and starts submitting swaps, and publish fixed 60 Hz refresh attributes.
-        (
-            '    void armVsync() {\n'
-            '        if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;\n',
-            '    void armVsync() {\n'
-            '        if(!vsyncTimer || vsyncArmed)return;\n',
-        ),
-        (
-            '    void vsyncTick() {\n'
-            '        vsyncArmed=false;\n'
-            '        if(!vsyncTimer)return;\n'
-            '        if(!vsyncWanted()){native_legacy_vsync_observed(2,vsyncHz);return;}\n',
-            '    void vsyncTick() {\n'
-            '        vsyncArmed=false;\n'
-            '        if(!vsyncTimer)return;\n',
-        ),
+        # Keep both the IRQ tick and the fallback alive before the first client
+        # registers (TB710FU). The timer also recovers a missing hardware edge.
+        ('    bool vsyncWanted() const {\n',
+         '    bool vsyncWanted() const {\n'
+         '        if(primary && vsyncTimer)return true;\n'),
+        ('kBootIova=0xb8000000U,kBootStride=0x2fa0;',
+         'kBootIova=lapis_scan::base,kBootStride=lapis_scan::stride;'),
+        ('        if(!mdpMap || !addedLatch) {',
+         '        if(!mdpMap || !addedLatch || !lapis_scan::ready(\n'
+         '              reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress()))) {'),
+        # A failed ShengUfs takeover (0xdead000n) also has bit 31 set.
+        ('        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary) {',
+         '        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || native_ufs_dpu_state!=0x80000003U || !primary) {'),
         (
             '        unsigned hz=native_legacy_refresh_hz();\n'
             '        if(hz<=60 || hz>240)return true;\n',
@@ -805,6 +801,7 @@ def main():
         (traits_h.with_suffix('.c'), c_rec, []),
         (device / 'package/GopDisplayStart.cpp', cpp_rec, ['-include', str(osx)]),
         (device / 'package/Tb520fuBacklight/Backlight.cpp', cpp_rec, ['-include', str(osx)]),
+        (device / 'package/LapisVblank.cpp', cpp_rec, ['-include', str(osx)]),
         (device / 'package/GopDisplaySupport.cpp', cpp_rec, ['-include', str(osx)]),
     ):
         obj = out_dir / (src.stem + '.o')

@@ -2,9 +2,9 @@
 
 **Lenovo Yoga Tab Plus / YOGA Pad Pro（TB520FU，代号 `lapis`，SM8650）** 的干净 Format 2 UniXNU 设备仓库（目标系统：`macos-27.3-26C5035r`）。
 
-- **当前阶段**：阶段 1 进行中 — 最小 `arm64e` XNU 内核 + `XnuPrelink` 预链接与单一干净 `tb520fuPkg` UEFI 均已在主机编译通过，下一步接入 UFS/SourceStorage/GOP 与实机引导验证
+- **当前阶段**：4.2 显示与背光。已在真机验证双 KTZ8866 亮度调节、SM8650 DPU 直扫与硬件 VSync。
 - **当前分支**：`dev`（唯一开发分支；功能实机验证定稿并确认后才合入 `main`）
-- **最近更新**：2026-12-24
+- **最近更新**：2026-12-26
 
 ---
 
@@ -22,9 +22,10 @@
 | 1 | 最小 XNU 内核编译与预链接 | `[x]` | 主机验证通过：`kernel.macho`（136M `arm64e MH_FILESET`，SHA-256 `ac23995e...`） |
 | 1 | UEFI 引导（`tb520fuPkg`） | `[x]` | 主机验证通过：唯一干净 `tb520fuPkg`（`uefi-sheng@66421cb7`），`SILICIUM_UEFI.fd` 精确 `0x300000` B（SHA-256 `80fead9c...`），48 内存区间 0 重叠 |
 | 1 | `payload.img` & `boot.img`（v4 `uefi-chunks`） | `[x]` | 主机验证通过（不含 Data seed）：`boot.img` `41,811,968 B`（~39.9 MiB，SHA-256 `670dd953...`），内嵌 `SILICIUM_UEFI.fd` + `live.dtb` + `kernel.macho` + `StaticTrustCache`，待实机 `fastboot boot` 首启测试 |
-| 1 | UFS / APFS 根挂载与进入桌面（GOP） | `[ ]` | 待接入 `SourceStorage` / `ShengUfs`、`GopFramebuffer`，并解决 macOS `hdiutil` Data seed 构建 |
+| 1 | UFS / APFS 根挂载与进入桌面（GOP） | `[x]` | 保留 GOP 作为启动及直扫不适用时的显示路径。 |
 | 2 | GPU 加速（Adreno 750 + NativeMetal V2） | `[ ]` | 直接使用上游 `Adreno740` + `NativeMetal`（不复用旧仓库 32 个魔改补丁） |
 | 4.2 | 背光亮度（双 KTZ8866） | `[x]` | macOS 原生滑块实测通过。SE6 和 SE7 共用锁，仅修改两颗 `0x11` 的亮度寄存器，保留固件供电与偏压配置。 |
+| 4.2 | DPU 直扫与硬件 VSync | `[x]` | 原生 2944×1840 单层 BGRA，VIG0/1 共用帧地址。面板 120 Hz，系统按 60 Hz 接收 VSync。 |
 | 3 | 触控与实体键（NT36532 / SPMI） | `[ ]` | 适配天马/BOE 固件与 `1840×2944` 右旋映射 |
 | 3 | 磁吸键盘与触控板（Pogo UART） | `[ ]` | `QUP2_SE2` (`0x888000`)；待核对 `GPIO 119` 与 `haptic_hv_l@5B` 的复用情况 |
 | 3 | 音量与音频（6× AW882xx + HAL） | `[ ]` | 双总线 6 功放 + 持久化 CoreAudio HAL（保护 `GPIO 72/73` 面板偏置） |
