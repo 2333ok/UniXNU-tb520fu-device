@@ -596,11 +596,12 @@ void worker(void *, wait_result_t)
 extern "C" void tb520fu_wifi_start(void)
 {
     unsigned mode = 0;
-    if (!PE_parse_boot_argn("wifi", &mode, sizeof mode) || (mode < 1 || mode > 5)) return;
+    if (!PE_parse_boot_argn("wifi", &mode, sizeof mode) || (mode < 1 || mode > 6)) return;
     boot::requested = mode >= 2;
     boot::resident = mode >= 3;
     boot::service.scanning = mode >= 4;
-    boot::stationMode = mode == 5;
+    boot::stationMode = mode >= 5;
+    boot::nativeMenu = mode == 6;
     if (boot::requested) {
         // Extract before the boot addon is reclaimed by the exec path.
         boot::addon = tb710fu_a750_addon_extract("Wifi/amss.bin", LapisWifi::imageBytes, &boot::firmware);
@@ -623,8 +624,9 @@ extern "C" void tb520fu_wifi_report(const char *arg)
 {
     if (arg && *arg) return boot::scanCommand(arg);
     const bool live = boot::report();
+    if (boot::nativeMenu) air::report();
     if (!__atomic_load_n(&finished, __ATOMIC_ACQUIRE)) {
-        if (!live) printf("TB520FU WiFi: no completed probe (wifi=1/2/3/4/5)\n");
+        if (!live) printf("TB520FU WiFi: no completed probe (wifi=1/2/3/4/5/6)\n");
         return;
     }
     printf("TB520FU WiFi: rc=%d rails=%u/7 gdsc=%x/%x votes=%x clkref=%u ltssm=%x debug=%x/%x "

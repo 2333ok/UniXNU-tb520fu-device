@@ -28,6 +28,7 @@ void writeDp(void *, uint32_t a, uint32_t v)
 unsigned scanState; // 0 unavailable/in progress, 1 complete, 2 queued
 unsigned completedRound;
 Survey published;
+#include "MenuWorker.inc"
 
 uint32_t readCe(void *, uint32_t addr)
 {
@@ -72,8 +73,9 @@ int radioTick(uint64_t now)
         unsigned join = 3;
         if (old == Complete && __atomic_compare_exchange_n(&scanState,&join,4,false,
                                                            __ATOMIC_ACQ_REL,__ATOMIC_RELAXED))
-            station.start(now);
+            nativeMenu ? menuStart(now) : station.start(now);
         station.tick(radio,now);
+        if (nativeMenu && old==Complete && radio.phase==Complete) menuTick(now);
     }
     if (ceFault) rc = -77;
     if (rc || old != radio.phase)
@@ -82,6 +84,12 @@ int radioTick(uint64_t now)
     if (!rc && old != Complete && radio.phase == Complete) {
         published = radio.results;
         completedRound = radio.round;
+        if (nativeMenu) {
+            uint32_t freq[64];
+            unsigned n=radio.channels.count<64?radio.channels.count:64;
+            for (unsigned i=0;i<n;++i) freq[i]=radio.channels.entry[i].freq;
+            air::results(station.menu,station.list.count,freq,n,station.domain.alpha2);
+        }
         __atomic_store_n(&scanState, 1, __ATOMIC_RELEASE);
     }
     return rc;

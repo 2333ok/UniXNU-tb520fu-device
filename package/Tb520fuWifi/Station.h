@@ -6,6 +6,7 @@
 #include "station/WifiDp.h"
 
 #include "Wpa.h"
+#include "Menu.h"
 extern "C" {
 int tb520fu_wifi_net(int);
 int tb520fu_wifi_input(const uint8_t *,unsigned);
@@ -20,6 +21,8 @@ struct Station {
     HttRx rx;
     ScanList list;
     ScanEntry entries[64];
+    air::Bss menu[64];
+    uint8_t preferred[6];
     RegDomain domain;
     ChanList channels;
     ChipIo io;
@@ -77,7 +80,26 @@ struct Station {
         }
         if (!active && id==kWmiEvtMgmtRx) {
             WmiMgmtRx m{};
-            if (wmiParseMgmtRx(m,p,n)) scanAdd(list,m);
+            if (!wmiParseMgmtRx(m,p,n)) return;
+            auto *entry=scanAdd(list,m);
+            if (!entry || m.bytes<36) return;
+            auto &ap=menu[entry-entries];
+            ap.freq_mhz=entry->freq;
+            ap.signal_dbm=entry->rssi;
+            ap.beacon_int=entry->beaconInterval;
+            ap.caps=entry->capability;
+            ap.ssid_len=entry->ssidLength;
+            __builtin_memcpy(ap.ssid,entry->ssidRaw,32);
+            __builtin_memcpy(ap.bssid,entry->bssid,6);
+            // Retain complete beacon IEs only. Never publish a partial TLV.
+            unsigned pos=36;
+            while (pos+2<=m.bytes) {
+                unsigned end=pos+2+m.frame[pos+1];
+                if (end>m.bytes || end-36>sizeof ap.ie) break;
+                pos=end;
+            }
+            ap.ie_len=pos-36;
+            __builtin_memcpy(ap.ie,m.frame+36,ap.ie_len);
         }
         if (active && id==kWmiEvtVdevInstallKeyComplete) keyComplete(p,n);
         if (active) staOnEvent(sta,id,p,n,now);
@@ -104,8 +126,11 @@ struct Station {
         opt.holdMs=0;
         opt.rescans=0;
         opt.phy=kPhyLegacy;
+        sta.profileSet=false;
         staBegin(sta,opt,env,now);
-        if (!staSetProfile(sta,target,targetLength,Sm8750WifiSecWpa2Psk,nullptr)) fault=-93;
+        bool directed=false;
+        for (auto byte:preferred) directed|=byte!=0;
+        if (!staSetProfile(sta,target,targetLength,Sm8750WifiSecWpa2Psk,directed?preferred:nullptr)) fault=-93;
         active=1;
         keys.phase=Wpa::M1;
         keys.deadline=now+15000;

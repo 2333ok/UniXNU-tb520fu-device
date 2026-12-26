@@ -344,11 +344,20 @@ void ethernetWorker(void *, wait_result_t)
 
 }  // namespace
 
+extern "C" void tb520fu_wifi_net_start();
+extern "C" void lapis_air_link(bool);
+static bool nativeWifi;
+
 extern "C" void tb520fu_ethernet_probe(void)
 {
     uint32_t enabled = 1;
     if (PE_parse_boot_argn("en0", &enabled, sizeof(enabled)) && enabled == 0) {
         return;
+    }
+    uint32_t mode=0;
+    if (PE_parse_boot_argn("wifi",&mode,sizeof mode) && mode==6) {
+        nativeWifi=true;
+        return tb520fu_wifi_net_start();
     }
     thread_t thread = nullptr;
     if (kernel_thread_start(ethernetWorker, nullptr, &thread) == KERN_SUCCESS) {
@@ -363,6 +372,7 @@ extern "C" void tb520fu_wifi_mac(uint8_t *mac)
 
 extern "C" void tb520fu_wifi_link(int up)
 {
+    if (nativeWifi) return lapis_air_link(up!=0);
     auto self=__atomic_load_n(&wifiController,__ATOMIC_ACQUIRE);
     if (!self) return;
     if (up) eth_enable(self,nullptr);

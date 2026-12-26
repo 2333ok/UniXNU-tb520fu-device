@@ -38,6 +38,10 @@ void tb520fu_wifi_pop(void)
 }
 int tb520fu_wifi_net(int up)
 {
+    if (!up) {
+        __atomic_store_n(&enabled,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&consumer,__atomic_load_n(&producer,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE);
+    }
     if (up && !interface && ifnet_find_by_name("en0",&interface)) return 0;
     __atomic_store_n(&enabled,up,__ATOMIC_RELEASE);
     tb520fu_wifi_link(up);

@@ -213,6 +213,36 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
         f'static const uint16_t tb520fu_eth_slot_diversity[{len(eth_slots)}] = {{ {eth_divs} }};\n'
     )
 
+    # Same 26C5035r fixture as UniXNU-tb710fu@4c507c1.
+    abi, slots, output = eth_abi, eth_slots, out_dir
+    iface_slots = abi['interface_slots']
+    bindings = abi['bindings']
+    diversities = ', '.join(f'{int(d, 16):#06x}' for _, d in slots)
+    iface_diversities = ', '.join(f'{int(d, 16):#06x}' for _, d in iface_slots)
+    path = output / 'Tb520fuWifiSlots.h'
+    path.write_text(
+        '#pragma once\n'
+        '#include <stdint.h>\n'
+        f'#define TB520FU_WIFI_METACLASS_VA {int(bindings["__ZN20IOEthernetController10gMetaClassE"], 16):#x}ULL\n'
+        f'#define TB520FU_WIFI_VTABLE_VA {int(abi["vtable"], 16):#x}ULL\n'
+        f'#define TB520FU_WIFI_C2_VA {int(bindings["__ZN20IOEthernetControllerC2EPK11OSMetaClass"], 16):#x}ULL\n'
+        f'#define TB520FU_WIFI_INSTANCE_SIZE {int(abi["instance_size"], 16):#x}U\n'
+        f'#define TB520FU_WIFI_SLOT_COUNT {len(slots)}U\n'
+        f'static const uint16_t tb520fu_wifi_slot_diversity[{len(slots)}] = {{ {diversities} }};\n'
+        f'#define TB520FU_WIFI_IFACE_METACLASS_VA {int(bindings["__ZN19IOEthernetInterface10gMetaClassE"], 16):#x}ULL\n'
+        f'#define TB520FU_WIFI_IFACE_VTABLE_VA {int(abi["interface_vtable"], 16):#x}ULL\n'
+        f'#define TB520FU_WIFI_IFACE_C2_VA {int(bindings["__ZN19IOEthernetInterfaceC2EPK11OSMetaClass"], 16):#x}ULL\n'
+        f'#define TB520FU_WIFI_IFACE_INSTANCE_SIZE {int(abi["interface_instance_size"], 16):#x}U\n'
+        f'#define TB520FU_WIFI_IFACE_SLOT_COUNT {len(iface_slots)}U\n'
+        f'static const uint16_t tb520fu_wifi_iface_slot_diversity[{len(iface_slots)}] = {{ {iface_diversities} }};\n'
+        f'#define TB520FU_WIFI_SET_SUBTYPE_VA {int(bindings["__ZN18IONetworkInterface19setInterfaceSubTypeEj"], 16):#x}ULL\n'
+        f'#define TB520FU_WIFI_MED_CREATE_VA {int(bindings["__ZN15IONetworkMedium6mediumEjyjjPKc"], 16):#x}ULL\n'
+        f'#define TB520FU_WIFI_MED_ADD_VA {int(bindings["__ZN15IONetworkMedium9addMediumEP12OSDictionaryPKS_"], 16):#x}ULL\n'
+        f'#define TB520FU_WIFI_PUB_MED_VA {int(bindings["__ZN19IONetworkController23publishMediumDictionaryEPK12OSDictionary"], 16):#x}ULL\n'
+        f'#define TB520FU_WIFI_SET_SEL_MED_VA {int(bindings["__ZN19IONetworkController17setSelectedMediumEPK15IONetworkMedium"], 16):#x}ULL\n'
+        f'#define TB520FU_WIFI_SET_CUR_MED_VA {int(bindings["__ZN19IONetworkController16setCurrentMediumEPK15IONetworkMedium"], 16):#x}ULL\n'
+    )
+
     includes = [out_dir, aks_dir, aes_dir, tree / 'build/storage-abi/include',
                 tree / '.cache/xnu-work/osfmk', tree / '.cache/xnu-work/libkern',
                 tree / '.cache/xnu-work/bsd']
@@ -234,6 +264,8 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
     sources.append((device / 'package/Tb520fuWifi/WifiMhi.c', base_flags, bsd_rec))
     sources.append((device / 'package/Tb520fuWifi/WifiQrtr.c', base_flags, bsd_rec))
     sources.append((device / 'package/Tb520fuWifi/WifiNet.c', base_flags, bsd_rec))
+    for unit in ('Tb520fuWifiNet.cpp', 'Apple80211.cpp'):
+        sources.append((device / 'package/Tb520fuWifi' / unit, base_flags, cpp_rec))
     sources.append((device / 'package/Tb520fuWifi/Wifi.cpp', base_flags, cpp_rec))
     audio = device / 'package/Tb520fuAudio'
     includes += [audio, device / 'package/Tb520fuA750']
@@ -252,7 +284,7 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
         if res.returncode:
             raise SystemExit(f'Compile failed for {src.name}:\n{res.stdout[-6000:]}')
         target.check_object(obj.read_bytes(), src.name)
-        if src.name in ('NativeKeyStoreEvents.cpp', 'NativeAES.cpp', 'Tb520fuAudioService.cpp', 'Tb520fuBattery.cpp'):
+        if src.name in ('NativeKeyStoreEvents.cpp', 'NativeAES.cpp', 'Tb520fuAudioService.cpp', 'Tb520fuBattery.cpp', 'Tb520fuWifiNet.cpp'):
             late = obj.with_suffix('.late.o')
             defer_constructor(obj, late, '__GLOBAL__sub_I_' + src.name)
             target.check_object(late.read_bytes(), src.name + ' deferred')
