@@ -82,6 +82,7 @@ static unsigned gSleepChannel;
 static IOLock *gCdcTcsLock;
 extern void tb520fu_ssh_request(const char *arg);
 extern void tb520fu_ssh_close(void);
+extern unsigned tb520fu_iris33_report(char *dst, size_t size) __attribute__((weak_import));
 static char gRxLine[2064];
 static char gRxArg[2050];
 static unsigned gRxLen;
@@ -890,6 +891,7 @@ static void cdc_shell_help(void)
     cdc_log("  help        this text\n");
     cdc_log("  wifi       WiFi MHI and QMI status, wifi scan, wifi results\n");
     cdc_log("  audio      ADSP and speaker status\n");
+    cdc_log("  iris       Iris33 VPU and VideoToolbox status\n");
     cdc_log("  disp        GopDisplay clients/swaps/transfers/retires\n");
     cdc_log("  gpu         A750 GPU bringup & submission status\n");
     cdc_log("  ssh         dev USB SSH transport (loopback only)\n");
@@ -937,6 +939,16 @@ static void cdc_exec_pending_cmd(void)
         return;
     } else if (cmd == 24u) {
         tb520fu_ssh_request(gRxArg);
+        return;
+    } else if (cmd == 23u) {
+        cdc_log("TB520FU CDC: cmd=iris\n");
+        if (tb520fu_iris33_report) {
+            char iris_buf[1024];
+            if (tb520fu_iris33_report(iris_buf, sizeof(iris_buf)))
+                cdc_log("%s", iris_buf);
+        } else {
+            cdc_log("TB520FU iris33: unavailable\n");
+        }
         return;
     } else if (cmd == 21u) {
         cdc_log("TB520FU CDC: cmd=cores\n");
