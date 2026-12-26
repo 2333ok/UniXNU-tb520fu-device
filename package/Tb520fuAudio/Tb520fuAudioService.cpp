@@ -33,9 +33,8 @@
 OSDefineMetaClassAndStructors(Tb520fuAudioDevice, IOService)
 OSDefineMetaClassAndStructors(Tb520fuAudioUserClient, IOUserClient)
 
-/* Maps the ABI's selector order (Tb520fuAudioAbi.h) onto native_tb520fu_audio_client slots.
- * kTb520fuAudioFetchCapture answers kIOReturnUnsupported, so it shares the unsupported slot. */
-static const uint8_t kClientSlot[kTb520fuAudioCount] = {4u, 9u, 10u, 5u, 6u, 7u, 12u, 11u};
+/* Maps the ABI's selector order (Tb520fuAudioAbi.h) onto native_tb520fu_audio_client slots. */
+static const uint8_t kClientSlot[kTb520fuAudioCount] = {4u, 9u, 10u, 5u, 6u, 7u, 18u, 11u};
 
 /* "open=2" cannot say who opened it. Record the last opener's pid so a probe that merely looked
  * the device up and left is distinguishable from coreaudiod (pid 255 on this board). The pid is
@@ -76,24 +75,31 @@ bool Tb520fuAudioUserClient::start(IOService *provider)
 {
     if (!IOUserClient::start(provider)) return false;
     device = OSDynamicCast(Tb520fuAudioDevice, provider);
-    if (device) __atomic_fetch_add(&native_tb520fu_audio_client[17], 1, __ATOMIC_RELAXED);
-    return device != nullptr;
+    if (!device) return false;
+    setProperty("IOUserClientDefaultLocking", kOSBooleanTrue);
+    __atomic_fetch_add(&native_tb520fu_audio_client[17], 1, __ATOMIC_RELAXED);
+    return true;
 }
 
 void Tb520fuAudioUserClient::stop(IOService *provider)
 {
-    if (device && startedPlayback) device->startStop(1, 0);
-    startedPlayback = false;
+    Tb520fuAudioDevice *dev = device;
+    const uint32_t streams = startedStreams;
+    startedStreams = 0;
     device = nullptr;
+    if (dev && streams) dev->startStop(streams, 0);
     IOUserClient::stop(provider);
 }
 
 IOReturn Tb520fuAudioUserClient::clientClose()
 {
-    if (device && startedPlayback) device->startStop(1, 0);
-    startedPlayback = false;
+    Tb520fuAudioDevice *dev = device;
+    const uint32_t streams = startedStreams;
+    startedStreams = 0;
     device = nullptr;
+    if (dev && streams) dev->startStop(streams, 0);
     __atomic_fetch_add(&native_tb520fu_audio_client[1], 1, __ATOMIC_RELAXED);
+    terminate();
     return kIOReturnSuccess;
 }
 
@@ -101,9 +107,11 @@ IOReturn Tb520fuAudioUserClient::clientClose()
  * together made "open=2 close=4" look like two extra closes. */
 IOReturn Tb520fuAudioUserClient::clientDied()
 {
-    if (device && startedPlayback) device->startStop(1, 0);
-    startedPlayback = false;
+    Tb520fuAudioDevice *dev = device;
+    const uint32_t streams = startedStreams;
+    startedStreams = 0;
     device = nullptr;
+    if (dev && streams) dev->startStop(streams, 0);
     __atomic_fetch_add(&native_tb520fu_audio_client[16], 1, __ATOMIC_RELAXED);
     return kIOReturnSuccess;
 }
@@ -148,20 +156,26 @@ IOReturn Tb520fuAudioUserClient::externalMethod(uint32_t selector, IOExternalMet
         return device->setVolume((int32_t)first) ? kIOReturnNotReady : kIOReturnSuccess;
     case kTb520fuAudioSetMute:
         return device->setMute(first ? 1u : 0u) ? kIOReturnNotReady : kIOReturnSuccess;
-    case kTb520fuAudioStart:
-        startedPlayback = true;
-        return device->startStop(1, 1) ? kIOReturnNotReady : kIOReturnSuccess;
-    case kTb520fuAudioStop:
-        startedPlayback = false;
-        return device->startStop(1, 0) ? kIOReturnNotReady : kIOReturnSuccess;
+    case kTb520fuAudioStart: {
+        const uint32_t mask = first ? (first & 3u) : 3u;
+        startedStreams |= mask;
+        return device->startStop(mask, 1) ? kIOReturnNotReady : kIOReturnSuccess;
+    }
+    case kTb520fuAudioStop: {
+        const uint32_t mask = first ? (first & 3u) : 3u;
+        startedStreams &= ~mask;
+        return device->startStop(mask, 0) ? kIOReturnNotReady : kIOReturnSuccess;
+    }
     case kTb520fuAudioCommitPlayback: {
         const int rc = device->commitPlayback(first);
         if (rc) __atomic_fetch_add(&native_tb520fu_audio_client[8], 1, __ATOMIC_RELAXED);
         return rc ? kIOReturnNotReady : kIOReturnSuccess;
     }
-    case kTb520fuAudioFetchCapture:
-        // Starting the diagnostic DSP graph does not publish microphone PCM.
-        return kIOReturnUnsupported;
+    case kTb520fuAudioFetchCapture: {
+        const int rc = device->fetchCapture(first);
+        if (rc) __atomic_fetch_add(&native_tb520fu_audio_client[19], 1, __ATOMIC_RELAXED);
+        return rc ? kIOReturnNotReady : kIOReturnSuccess;
+    }
     case kTb520fuAudioGetText: {
         if (!arguments->structureOutput || arguments->structureOutputSize < TB520FU_AUDIO_TEXT_BYTES)
             return kIOReturnBadArgument;
@@ -284,8 +298,17 @@ int Tb520fuAudioDevice::startStop(uint32_t mask, uint32_t on)
         ampEnableAttempts = 0;
         ampEnableAfterUs = 0;
     }
+    if ((mask & 2u) && ((streamMask & 2u) != (on ? 2u : 0u))) {
+        tb520fu_graph_retire_reads(&graph);
+        if (sharedHeader) {
+            const uint32_t head = __atomic_load_n(&sharedHeader->captured, __ATOMIC_ACQUIRE);
+            __atomic_store_n(&sharedHeader->fetched, head, __ATOMIC_RELEASE);
+        }
+        if (on && !micHwOk) micHwInitDone = 0;
+    }
     streamMask = on ? (streamMask | mask) : (streamMask & ~mask);
-    if (!on) silenceAmps();
+    if (!on && (mask & 1u)) silenceAmps();
+    if (on && tick) tick->setTimeoutMS(kTickMs);
     const int running = graph.step == Tb520fuGraphRunning && linkReady() ? 0 : -1;
     IOLockUnlock(stateLock);
     return running;
@@ -299,14 +322,12 @@ int Tb520fuAudioDevice::commitPlayback(uint32_t chunk)
         IOLockUnlock(stateLock);
         return -1;
     }
-    // The following graph write reserves this same free slot under stateLock.
-    const unsigned slot = tb520fu_graph_free_slot(&graph);
-    if (slot == TB520FU_GRAPH_DATA_DEPTH) {
+    uint32_t playbackOffset = 0;
+    if (tb520fu_graph_period(&graph, 0, &playbackOffset)) {
         IOLockUnlock(stateLock);
         return -1;
     }
     const uint32_t stagingOffset = TB520FU_AUDIO_SHARED_HEADER + chunk * TB520FU_AUDIO_CHUNK_BYTES;
-    const uint32_t playbackOffset = slot * TB520FU_AUDIO_CHUNK_BYTES;
     const auto *source = reinterpret_cast<const volatile int16_t *>(
         reinterpret_cast<const char *>(sharedHeader) + stagingOffset);
     const uintptr_t playbackVa = playbackMap->getVirtualAddress() + playbackOffset;
@@ -331,6 +352,19 @@ int Tb520fuAudioDevice::commitPlayback(uint32_t chunk)
         sharedHeader->produced = sharedHeader->produced + 1u;
         sharedHeader->consumed = sharedHeader->consumed + 1u;
     }
+    IOLockUnlock(stateLock);
+    return rc;
+}
+
+int Tb520fuAudioDevice::fetchCapture(uint32_t chunk)
+{
+    if (chunk >= TB520FU_AUDIO_CHUNKS || !sharedHeader) return -1;
+    IOLockLock(stateLock);
+    if (graph.step != Tb520fuGraphRunning || !options.enableCapture || !linkReady()) {
+        IOLockUnlock(stateLock);
+        return -1;
+    }
+    const int rc = tb520fu_capture_consume(sharedHeader, chunk);
     IOLockUnlock(stateLock);
     return rc;
 }

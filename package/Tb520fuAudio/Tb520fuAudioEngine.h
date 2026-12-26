@@ -34,7 +34,7 @@ extern "C" {
  * keeps four periods queued and refills on every completion, and Linux's ALSA front end pre-fills the
  * whole ring the same way. With one command in flight the sink had nothing to render, never consumed
  * the period, and never answered a WRITE_DATA. */
-#define TB520FU_GRAPH_DATA_DEPTH 4u
+#define TB520FU_GRAPH_DATA_DEPTH 8u
 
 typedef struct {
     int (*send)(void *context, const uint8_t *packet, uint32_t bytes);
@@ -105,6 +105,8 @@ typedef struct {
     uint32_t data_bytes;
     int data_completion;
     uint32_t write_done, write_started, read_done, read_started;
+    uint32_t discard_reads;     /* pre-stop requests remain owned until READ_DONE */
+    uint32_t discard_completed;
 } Tb520fuAudioGraph;
 
 /* Starts (or restarts) the sequence at the SPF probe. */
@@ -123,6 +125,14 @@ int tb520fu_graph_timeout(Tb520fuAudioGraph *graph, uint64_t now_us);
 
 /* Next slot submit_data() will reserve, or TB520FU_GRAPH_DATA_DEPTH if full. */
 unsigned tb520fu_graph_free_slot(const Tb520fuAudioGraph *graph);
+
+/* Under stateLock, select a free physical period independently from the command slot.
+ * Playback owns the first half of the map, capture owns the second. */
+int tb520fu_graph_period(const Tb520fuAudioGraph *graph, int capture, uint32_t *offset);
+void tb520fu_graph_retire_reads(Tb520fuAudioGraph *graph);
+int tb520fu_capture_publish(Tb520fuAudioSharedHeader *ring, const volatile uint8_t *dma,
+                            uint32_t offset, uint32_t bytes, uint32_t channels, uint32_t bits);
+int tb520fu_capture_consume(Tb520fuAudioSharedHeader *ring, uint32_t chunk);
 
 /* Queue a chunk within the mapped region. Return 0 when sent, 1 when the queue is full, and -1 when
  * the request is invalid or the graph is unavailable. */

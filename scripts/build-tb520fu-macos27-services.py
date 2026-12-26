@@ -395,7 +395,8 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
     for name in ('QcomSmem.c', 'QcomSmp2p.c', 'QcomGlink.c', 'QcomQmp.c', 'QcomMdt.c',
                  'Adsp.cpp', 'RpmhIrq.cpp', 'Amplifiers.cpp',
                  'Tb520fuAcf.c', 'Tb520fuAw88461.c', 'Tb520fuAudioEngine.c', 'Tb520fuAudioGain.c',
-                 'Tb520fuAudioReach.c', 'Tb520fuGpr.c', 'Tb520fuAudio.cpp', 'Tb520fuAudioService.cpp'):
+                 'Tb520fuAudioReach.c', 'Tb520fuGpr.c', 'Tb520fuMicHw.c',
+                 'Tb520fuAudio.cpp', 'Tb520fuAudioService.cpp'):
         sources.append((audio / name, base_flags, cpp_rec if name.endswith('.cpp') else bsd_rec))
     objects = []
     for src, extra, rec in sources:

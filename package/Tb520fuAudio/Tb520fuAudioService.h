@@ -27,6 +27,7 @@ extern "C" {
 #include "Tb520fuAudioReach.h"
 #include "Tb520fuAw88461.h"
 #include "Tb520fuGpr.h"
+#include "Tb520fuMicHw.h"
 #include "Tb710fuPowerLink.h"
 
 // The ADSP transport (package/Tb520fuAdsp) provides the GLINK client this driver sends through.
@@ -58,7 +59,7 @@ struct Tb520fuAudioBootOptions {
     uint32_t stage;
     uint32_t rate;
     uint32_t speakerBits, speakerChannels;
-    uint32_t captureBits, captureChannels, enableCapture;
+    uint32_t captureBits, captureChannels, enableCapture, micCh2;
     uint32_t tdmInterface, tdmSd, tdmWs, tdmParam;
     uint32_t gprDst, gprSrc;
 };
@@ -69,7 +70,7 @@ class Tb520fuAudioUserClient : public IOUserClient {
     OSDeclareDefaultStructors(Tb520fuAudioUserClient)
 public:
     Tb520fuAudioDevice *device = nullptr;
-    bool startedPlayback = false;
+    uint32_t startedStreams = 0;
     task_t owner = nullptr;
 
     bool initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties) override;
@@ -118,6 +119,12 @@ public:
     uint32_t ampEnableAttempts = 0;
     uint64_t ampEnableAfterUs = 0;
     uint32_t speakerClockToken = 0;
+    uint32_t micClockTokens[3] = {};
+    uint32_t micClockSent = 0;
+    uint32_t micClockReady = 0;
+    uint32_t micHwInitDone = 0;
+    uint32_t micHwOk = 0;
+    uint32_t captureDrops = 0;
     bool ioAudioFamily = false;   // looked up by name at start; never a link symbol
 
     bool setup();
@@ -126,6 +133,9 @@ public:
     bool loadAcf();
     bool bringUpGraph();
     void requestSpeakerClock();
+    void requestMicClocks();
+    void initMicHardware();
+    void pumpCaptureReads(uint64_t now);
     bool startGraph(bool allowStreaming);
     bool mapBuffer();
     void tickOnce();
@@ -137,6 +147,7 @@ public:
     int setVolume(int32_t db);
     int setMute(uint32_t mute);
     int commitPlayback(uint32_t chunk);
+    int fetchCapture(uint32_t chunk);
     int startStop(uint32_t mask, uint32_t on);
     IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties,
                            IOUserClient **handler) override;

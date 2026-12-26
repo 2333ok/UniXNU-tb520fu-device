@@ -156,6 +156,93 @@ void Tb520fuAudioDevice::requestSpeakerClock()
     if (!rc) speakerClockToken = token;
 }
 
+static void micDelayUs(uint32_t us)
+{
+    if (us >= 2000u) IOSleep(us / 1000u);
+    else IODelay(us);
+}
+
+void Tb520fuAudioDevice::requestMicClocks()
+{
+    if (micClockSent || !options.enableCapture) return;
+    uint8_t packet[kMessage];
+    const uint32_t votes[2] = {TB520FU_AR_HW_MACRO, TB520FU_AR_HW_DCODEC};
+    for (unsigned i = 0; i < 2u; ++i) {
+        const uint32_t token = graph.gpr.next_token + 1u;
+        const uint32_t bytes = tb520fu_ar_prm_vote(packet, sizeof packet, &graph.gpr, token, votes[i], 1);
+        if (bytes) {
+            graph.gpr.next_token = token;
+            graph.gpr.sent++;
+            if (!pushPacket(packet, bytes)) micClockTokens[i] = token;
+        }
+    }
+    const uint32_t token = graph.gpr.next_token + 1u;
+    const uint32_t bytes = tb520fu_ar_prm_clock(packet, sizeof packet, &graph.gpr, token,
+                                                TB520FU_AR_CLK_TX_CORE_MCLK, 19200000u);
+    if (bytes) {
+        graph.gpr.next_token = token;
+        graph.gpr.sent++;
+        if (!pushPacket(packet, bytes)) micClockTokens[2] = token;
+    }
+    micClockSent = 1u;
+    printf("TB520FU audio: requested TX_CORE_MCLK + MACRO/DCODEC PRM votes tokens=(%u,%u,%u)\n",
+           micClockTokens[0], micClockTokens[1], micClockTokens[2]);
+}
+
+void Tb520fuAudioDevice::initMicHardware()
+{
+    if (micHwInitDone || !options.enableCapture) return;
+    micHwInitDone = 1u;
+    IOMemoryDescriptor *dTlmm = IOMemoryDescriptor::withPhysicalAddress(TB520FU_TLMM_BASE, TB520FU_TLMM_SIZE, kIODirectionInOut);
+    IOMemoryDescriptor *dLpi = IOMemoryDescriptor::withPhysicalAddress(TB520FU_LPASS_TLMM_BASE, TB520FU_LPASS_TLMM_SIZE, kIODirectionInOut);
+    IOMemoryDescriptor *dVa = IOMemoryDescriptor::withPhysicalAddress(TB520FU_LPASS_VAMACRO_BASE, TB520FU_LPASS_VAMACRO_SIZE, kIODirectionInOut);
+    IOMemoryDescriptor *dTx = IOMemoryDescriptor::withPhysicalAddress(TB520FU_LPASS_TXMACRO_BASE, TB520FU_LPASS_TXMACRO_SIZE, kIODirectionInOut);
+    IOMemoryDescriptor *dSwr = IOMemoryDescriptor::withPhysicalAddress(TB520FU_SWR2_BASE, TB520FU_SWR2_SIZE, kIODirectionInOut);
+    IOMemoryMap *mTlmm = dTlmm ? dTlmm->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    IOMemoryMap *mLpi = dLpi ? dLpi->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    IOMemoryMap *mVa = dVa ? dVa->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    IOMemoryMap *mTx = dTx ? dTx->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    IOMemoryMap *mSwr = dSwr ? dSwr->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    if (dTlmm) dTlmm->release();
+    if (dLpi) dLpi->release();
+    if (dVa) dVa->release();
+    if (dTx) dTx->release();
+    if (dSwr) dSwr->release();
+    Tb520fuMicHwStatus st = {};
+    int rc = -1;
+    if (mTlmm && mLpi && mVa && mTx && mSwr) {
+        rc = tb520fu_mic_hw_init((uintptr_t)mTlmm->getVirtualAddress(),
+                                 (uintptr_t)mLpi->getVirtualAddress(),
+                                 (uintptr_t)mVa->getVirtualAddress(),
+                                 (uintptr_t)mTx->getVirtualAddress(),
+                                 (uintptr_t)mSwr->getVirtualAddress(),
+                                 options.micCh2,
+                                 &micDelayUs, &st);
+    }
+    micHwOk = (rc == 0) ? 1u : 0u;
+    printf("TB520FU audio: mic hw init rc=%d stage=%u ch2=AMIC%u va=(0x%x,0x%x,0x%x) tx=(0x%x,0x%x,0x%x,0x%x) swr_ver=0x%x st=0x%x link=0x%x mcp=0x%x slv=0x%x dev=%u chip=0x%04x var=%u\n",
+           rc, st.stage, st.ch2_amic, st.va_clk, st.va_top, st.va_swr,
+           st.tx_mclk, st.tx_fs, st.tx_swr, st.tx_freq,
+           st.swr_version, st.swr_status, st.link_status,
+           st.mcp_status, st.slave_status, st.slave_dev, st.chip_id, st.variant);
+    if (mSwr) mSwr->release();
+    if (mTx) mTx->release();
+    if (mVa) mVa->release();
+    if (mLpi) mLpi->release();
+    if (mTlmm) mTlmm->release();
+}
+
+void Tb520fuAudioDevice::pumpCaptureReads(uint64_t now)
+{
+    if (!options.enableCapture || !graph.handle || !playbackMap || !sharedHeader) return;
+    if (!(streamMask & 2u)) return;
+    for (uint32_t n = 0; n < TB520FU_AUDIO_CHUNKS; ++n) {
+        uint32_t dmaOffset = 0;
+        if (tb520fu_graph_period(&graph, 1, &dmaOffset)) break;
+        if (tb520fu_graph_read(&graph, dmaOffset, TB520FU_AUDIO_CHUNK_BYTES, now) != 0) break;
+    }
+}
+
 bool Tb520fuAudioDevice::bringUpGraph()
 {
     if (!link) return false;
@@ -176,7 +263,10 @@ bool Tb520fuAudioDevice::bringUpGraph()
     graphConfig.tdm.slot_bits = options.tdmParam ? 32u : options.speakerBits;
     graphConfig.tdm.channels = options.speakerChannels;
     graphConfig.tdm.use_tdm = (int)options.tdmParam;
-    graphConfig.open_capture = false;
+    graphConfig.mic.lpaif = 1;
+    graphConfig.mic.codec_dma_index = 4;   // TX_CODEC_DMA_TX_3
+    graphConfig.mic.channel_mask = options.captureChannels > 1 ? 0x3u : 0x1u;
+    graphConfig.open_capture = options.enableCapture;
     graphConfig.map_buffer = playbackMap != nullptr;
     graphConfig.buffer_address = sharedDspAddress;
     graphConfig.buffer_bytes = playbackMap ? static_cast<uint32_t>(playbackMap->getLength()) : 0;
@@ -377,7 +467,7 @@ static const char *setupAudioSmmu()
 
 bool Tb520fuAudioDevice::mapBuffer()
 {
-    const uint32_t bytes = TB520FU_AUDIO_SHARED_HEADER + TB520FU_AUDIO_SHARED_BYTES;
+    const uint32_t bytes = TB520FU_AUDIO_SHARED_HEADER + 2u * TB520FU_AUDIO_SHARED_BYTES;
     const uint32_t mappedBytes = (bytes + PAGE_SIZE - 1u) & ~(PAGE_SIZE - 1u);
     const uint32_t playbackBytes = TB520FU_GRAPH_DATA_DEPTH * TB520FU_AUDIO_CHUNK_BYTES;
     const uint32_t playbackMappedBytes = (playbackBytes + PAGE_SIZE - 1u) & ~(PAGE_SIZE - 1u);
@@ -521,7 +611,21 @@ void Tb520fuAudioDevice::serviceRing()
             printf("TB520FU audio: prm bclk response opcode=0x%x status=0x%x\n", answer.opcode, answer.status);
             continue;
         }
+        bool micPrmMatched = false;
+        for (unsigned mi = 0; mi < 3u; ++mi) {
+            if (micClockTokens[mi] && answer.token == micClockTokens[mi] && answer.src_port == TB520FU_GPR_PORT_PRM) {
+                printf("TB520FU audio: prm mic[%u] response kind=%d opcode=0x%x status=0x%x\n",
+                       mi, kind, answer.opcode, answer.status);
+                const bool response = (kind == Tb520fuArPrmDone && answer.opcode == TB520FU_AR_OP_PRM_REQUEST_DONE) ||
+                    (kind == Tb520fuArBasicResult && answer.result_opcode == TB520FU_AR_OP_PRM_REQUEST);
+                if (response && !answer.status) micClockReady |= 1u << mi;
+                micPrmMatched = true;
+                break;
+            }
+        }
+        if (micPrmMatched) continue;
         const uint32_t activeStep = graph.step;
+        const uint32_t prevReadDone = graph.read_done;
         if (tb520fu_graph_packet(&graph, packet, length) < 0) {
             lastError = Tb520fuAudioErrorGraph;
             native_tb520fu_audio_stats[9] = (int32_t)graph.step;
@@ -529,6 +633,25 @@ void Tb520fuAudioDevice::serviceRing()
             printf("TB520FU audio: graph refused step %u status 0x%x\n", activeStep, graph.last_status);
             tb520fu_audio_note("graph stopped at step %u status 0x%x\n", graph.step, graph.last_status);
         } else {
+            if (graph.read_done != prevReadDone && !graph.discard_completed && (streamMask & 2u) &&
+                playbackMap && sharedHeader && answer.address >= sharedDspAddress) {
+                const uint64_t dmaOff = answer.address - sharedDspAddress;
+                if (dmaOff >= TB520FU_AUDIO_SHARED_BYTES && dmaOff < 2u * TB520FU_AUDIO_SHARED_BYTES &&
+                    dmaOff % TB520FU_AUDIO_CHUNK_BYTES == 0 &&
+                    dmaOff + TB520FU_AUDIO_CHUNK_BYTES <= playbackMap->getLength()) {
+                    const uintptr_t srcVa = playbackMap->getVirtualAddress() + (uintptr_t)dmaOff;
+                    uint64_t ctr = 0;
+                    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+                    const uintptr_t line = 4u << ((ctr >> 16) & 15u);
+                    for (uintptr_t at = srcVa & ~(line - 1u); at < srcVa + TB520FU_AUDIO_CHUNK_BYTES; at += line)
+                        __asm__ volatile("dc ivac, %0" :: "r"(at) : "memory");
+                    __asm__ volatile("dsb sy" ::: "memory");
+                    const int rc = tb520fu_capture_publish(sharedHeader,
+                        reinterpret_cast<const volatile uint8_t *>(srcVa), answer.offset, answer.data_bytes,
+                        options.captureChannels, options.captureBits);
+                    if (rc) ++captureDrops;
+                }
+            }
             native_tb520fu_audio_stats[9] = (int32_t)graph.step;
             native_tb520fu_audio_stats[10] = (int32_t)graph.last_status;
         }
@@ -552,13 +675,26 @@ void Tb520fuAudioDevice::tickOnce()
             graph.failures++;
         }
         // Start command deadlines only when the remote GLINK channel can answer.
+        uint64_t tickNow = now;
         if (graph.step != Tb520fuGraphFailed && linkReady()) {
             if (graphConfig.tdm.interface == 1u && graphConfig.tdm.ws_source == 1u &&
                 !speakerClockToken && graph.step != Tb520fuGraphSpfProbe)
                 requestSpeakerClock();
+            if (options.enableCapture && !micClockSent && graph.step != Tb520fuGraphSpfProbe)
+                requestMicClocks();
             serviceRing();
-            (void)tb520fu_graph_timeout(&graph, now);
-            (void)tb520fu_graph_pump(&graph, now);
+            (void)tb520fu_graph_timeout(&graph, tickNow);
+            bool holdForMicHw = false;
+            if (options.enableCapture && graph.step == Tb520fuGraphMicPrepare && !graph.waiting && !micHwInitDone) {
+                if (micClockReady == 7u) {
+                    initMicHardware();
+                    tickNow = nowUs();
+                } else {
+                    holdForMicHw = true;
+                }
+            }
+            if (!holdForMicHw)
+                (void)tb520fu_graph_pump(&graph, tickNow);
         }
         if (graph.step == Tb520fuGraphFailed) {
             silenceAmps();
@@ -585,8 +721,14 @@ void Tb520fuAudioDevice::tickOnce()
         native_tb520fu_audio_stats[14] = (int32_t)graph.read_done;
         if (graph.step == Tb520fuGraphRunning)
             stage = graph.config.map_buffer ? Tb520fuAudioStreaming : Tb520fuAudioGraphOpen;
-        if (stage == Tb520fuAudioStreaming && graph.step == Tb520fuGraphRunning)
-            enablePlaybackAmps(now);
+        if (stage == Tb520fuAudioStreaming && graph.step == Tb520fuGraphRunning) {
+            enablePlaybackAmps(tickNow);
+            if (options.enableCapture && !micHwInitDone && micClockReady == 7u) {
+                initMicHardware();
+                tickNow = nowUs();
+            }
+            pumpCaptureReads(tickNow);
+        }
     }
     /* Sampled outside the link branch so a dropped GLINK channel cannot hide the ring's state. */
     native_tb520fu_audio_client[13] = sharedHeader ? (int32_t)sharedHeader->produced : -1;
@@ -610,6 +752,7 @@ void tb520fu_audio_parse_options(Tb520fuAudioBootOptions *o)
     o->speakerChannels = 6;
     o->captureBits = 16;
     o->captureChannels = 2;
+    o->micCh2 = TB520FU_MIC_DEFAULT_CH2;
     o->tdmInterface = 1;         // secondary: SECONDARY_TDM_RX_0
     o->tdmSd = 1;                // I2S_SD0 (1-based in AudioReach)
     o->tdmWs = 1;                // internal
@@ -618,30 +761,39 @@ void tb520fu_audio_parse_options(Tb520fuAudioBootOptions *o)
     o->gprSrc = TB520FU_GPR_DOMAIN_APPS;
     if (!PE_parse_boot_argn("audio", &value, sizeof value)) return;   // default off
     o->stage = value > Tb520fuAudioStreaming ? Tb520fuAudioStreaming : value;
+    uint32_t mic = 1u;
+    (void)PE_parse_boot_argn("audio-mic", &mic, sizeof mic);
+    o->enableCapture = (o->stage >= Tb520fuAudioGraphOpen && mic != 0u) ? 1u : 0u;
+    uint32_t ch2 = TB520FU_MIC_DEFAULT_CH2;
+    if (PE_parse_boot_argn("mic-ch2", &ch2, sizeof ch2) && ch2 >= 1u && ch2 <= 5u) {
+        o->micCh2 = ch2;
+    }
 }
 
 extern "C" void tb520fu_audio_report(void)
 {
     printf("TB520FU audio: last-ready=%02x active=%02x\n", lastReadyMask, lapis_audio_active_mask);
-    printf("TB520FU audio: stage=%d/%d amps=%d/%d wr=%d err=%x gpr=%d/%d/%d step=%d st=%x i2c=%d/%d playback-done=%d text=%s\n",
+    printf("TB520FU audio: stage=%d/%d amps=%d/%d wr=%d err=%x gpr=%d/%d/%d step=%d st=%x i2c=%d/%d playback-done=%d read-done=%d text=%s\n",
            native_tb520fu_audio_stats[0], native_tb520fu_audio_stats[1],
            native_tb520fu_audio_stats[2], native_tb520fu_audio_stats[3],
            native_tb520fu_audio_stats[4], (unsigned)native_tb520fu_audio_stats[5],
            native_tb520fu_audio_stats[6], native_tb520fu_audio_stats[7], native_tb520fu_audio_stats[8],
            native_tb520fu_audio_stats[9], (unsigned)native_tb520fu_audio_stats[10],
            native_tb520fu_audio_stats[11], native_tb520fu_audio_stats[12],
-           native_tb520fu_audio_stats[13], native_tb520fu_audio_text);
+           native_tb520fu_audio_stats[13], native_tb520fu_audio_stats[14],
+           native_tb520fu_audio_text);
     /* What user space asked for. open/close/map-refused locate a HAL that never attached;
      * start/commit locate one that attached but was never driven; produced/consumed show whether
      * the ring moved at all. */
     printf("TB520FU audio-client: open=%d close=%d died=%d attached=%d map=%d/%d status=%d start=%d stop=%d "
-           "commit=%d/%d volume=%d mute=%d text=%d unsup=%d produced=%d consumed=%d streams=%d owner=%s\n",
+           "commit=%d/%d fetch=%d/%d volume=%d mute=%d text=%d unsup=%d produced=%d consumed=%d streams=%d owner=%s\n",
            native_tb520fu_audio_client[0], native_tb520fu_audio_client[1],
            native_tb520fu_audio_client[16], native_tb520fu_audio_client[17],
            native_tb520fu_audio_client[2], native_tb520fu_audio_client[3],
            native_tb520fu_audio_client[4], native_tb520fu_audio_client[5],
            native_tb520fu_audio_client[6], native_tb520fu_audio_client[7],
-           native_tb520fu_audio_client[8], native_tb520fu_audio_client[9],
+           native_tb520fu_audio_client[8], native_tb520fu_audio_client[18],
+           native_tb520fu_audio_client[19], native_tb520fu_audio_client[9],
            native_tb520fu_audio_client[10], native_tb520fu_audio_client[11],
            native_tb520fu_audio_client[12], native_tb520fu_audio_client[13],
            native_tb520fu_audio_client[14], native_tb520fu_audio_client[15],

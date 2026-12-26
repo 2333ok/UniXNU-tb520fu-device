@@ -565,7 +565,8 @@ int tb520fu_ar_parse(const uint8_t *in, uint32_t length, Tb520fuArAnswer *a)
         a->address = le32(d + 4) | (uint64_t)le32(d + 8) << 32;
         a->handle = le32(d + 12);
         a->data_bytes = le32(d + 16);
-        a->offset = p.payload_bytes >= 24 ? le32(d + 20) : 0;
+        /* Real SM8650 ADSP sends a 56-byte READ_DONE_V2 (d+20 is timestamp_lsw, no offset field). */
+        a->offset = (p.payload_bytes >= 60) ? le32(d + 20) : 0u;
         return Tb520fuArReadDone;
     default:
         return Tb520fuArUnknown;
