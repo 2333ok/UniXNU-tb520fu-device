@@ -10,6 +10,7 @@
 #include <kern/thread.h>
 #include <libkern/c++/OSData.h>
 #include "../Tb520fuHid/Hid.h"
+#include "Stylus.h"
 #include "../Tb520fuA750/Tb710fuAddon.h"
 #include "NativeAdrenoSha256.h"
 extern "C" {
@@ -73,6 +74,38 @@ struct TouchProfile {
     }
 };
 using TouchHid = Tb520fuHid<TouchProfile>;
+
+struct PenProfile {
+    static constexpr auto name = "Tb520fuStylus";
+    static constexpr unsigned productID = 5;
+    static constexpr unsigned reportBytes = sizeof(lapis_pen::Report);
+    static const uint8_t *descriptor() { return lapis_pen::descriptor; }
+    static unsigned descriptorBytes() { return sizeof(lapis_pen::descriptor); }
+    static void configure(IOService *device)
+    {
+        device->setProperty("Product", "TB520FU Active Pen");
+        device->setProperty("Transport", "SPI");
+        device->setProperty("PrimaryUsagePage", 13, 32);
+        device->setProperty("PrimaryUsage", 2, 32);
+    }
+};
+using PenHid = Tb520fuHid<PenProfile>;
+
+struct TipProfile {
+    static constexpr auto name = "Tb520fuPenTip";
+    static constexpr unsigned productID = 6;
+    static constexpr unsigned reportBytes = sizeof(lapis_pen::Pointer);
+    static const uint8_t *descriptor() { return lapis_pen::pointerDescriptor; }
+    static unsigned descriptorBytes() { return sizeof(lapis_pen::pointerDescriptor); }
+    static void configure(IOService *device)
+    {
+        device->setProperty("Product", "TB520FU Pen Tip");
+        device->setProperty("Transport", "SPI");
+        device->setProperty("PrimaryUsagePage", 1, 32);
+        device->setProperty("PrimaryUsage", 2, 32);
+    }
+};
+using TipHid = Tb520fuHid<TipProfile>;
 
 struct Region {
     IOMemoryMap *keep;
@@ -158,7 +191,7 @@ int gpio_spi_xfer(void *, const uint8_t *tx, uint8_t *rx, size_t len)
 
 constexpr size_t firmwareSize = 245760;
 tb520fu_nvt_chip chip;
-uint8_t tx[TB520FU_NVT_BULK_WRITE_CHUNK + 1], rx[64];
+uint8_t tx[TB520FU_NVT_BULK_WRITE_CHUNK + 1], rx[lapis_pen::frameSize + 2];
 const tb520fu_nvt_bus bus = {gpio_spi_xfer, [](void *, unsigned ms) { IOSleep(ms); }, nullptr};
 
 bool loadPanel(uint8_t *firmware, bool force)
@@ -190,16 +223,46 @@ bool preparePanel(uint8_t *firmware)
     return loadPanel(firmware, false);
 }
 
+// UniXNU-tb710fu Tb710fuNvt.c: ask the running firmware to scan the pen.
+bool enablePen()
+{
+    const uint8_t command[] = {0x7b, 1};
+    uint32_t addr = chip.event_buf + TB520FU_NVT_EVENT_HOST_CMD;
+    if (tb520fu_nvt_write(&chip, addr, command, sizeof(command))) return false;
+    for (unsigned i = 0; i < 5; ++i) {
+        IOSleep(20);
+        uint8_t ack;
+        if (!tb520fu_nvt_read(&chip, addr, &ack, 1) && !ack) return true;
+    }
+    TOUCH_LOG("pen scan command timed out\n");
+    return false;
+}
+
 void poll(uint8_t *firmware)
 {
     touch_state previous{}, next{};
-    uint8_t raw[6 * TB520FU_NVT_MAX_CONTACTS], bytes[TB520FU_HID_TOUCH_BYTES];
+    const bool penReady = PenHid::start();
+    bool scanning = penReady && enablePen();
+    const bool tipReady = penReady && TipHid::start();
+    lapis_pen::State pen;
+    lapis_pen::Pointer pointer{};
+    uint8_t raw[lapis_pen::frameSize], bytes[TB520FU_HID_TOUCH_BYTES];
     unsigned failures = 0, badFrames = 0;
     uint64_t retryAfter = 0;
     for (;;) {
-        IOSleep(previous.down ? 5 : 10);
-        int n = tb520fu_nvt_read(&chip, chip.event_buf, raw, sizeof(raw));
+        IOSleep(previous.down || pen.sent.flags ? 5 : 10);
+        int n = tb520fu_nvt_read(&chip, chip.event_buf, raw, scanning ? sizeof(raw) : 6 * TB520FU_NVT_MAX_CONTACTS);
         if (!n) n = touch_prepare(raw, sizeof(raw), &previous, &next, bytes);
+        if (penReady) {
+            auto report = pen.next(scanning && n >= 0 ? raw + lapis_pen::offset : nullptr);
+            if (memcmp(&report, &pen.sent, sizeof(report)) &&
+                PenHid::submit(reinterpret_cast<uint8_t *>(&report), sizeof(report)) == kIOReturnSuccess)
+                pen.sent = report;
+            lapis_pen::Pointer nextPointer;
+            if (tipReady && pointer.prepare(report, nextPointer) &&
+                TipHid::submit(nextPointer.bytes, sizeof(nextPointer.bytes)) == kIOReturnSuccess)
+                pointer = nextPointer;
+        }
         // Only the six-byte recovery/watchdog signatures warrant a SRAM reload.
         if (n != TB520FU_NVT_ERR_FRAME) {
             badFrames = 0;
@@ -208,7 +271,7 @@ void poll(uint8_t *firmware)
             absolutetime_to_nanoseconds(mach_absolute_time(), &now);
             if (now >= retryAfter) {
                 TOUCH_LOG("controller recovery marker=%02x\n", raw[0]);
-                loadPanel(firmware, true);
+                scanning = loadPanel(firmware, true) && penReady && enablePen();
                 absolutetime_to_nanoseconds(mach_absolute_time(), &now);
                 retryAfter = now + 2000000000ull;
                 badFrames = 0;
