@@ -7,7 +7,7 @@
 
 enum { BmOwner = 32778, BmSubscribe = 4, BmNotification = 7,
        BmBatteryGet = 0x30, BmUsbGet = 0x32 };
-enum { BmPresent, BmCapacity, BmStatus, BmUsbOnline, BmFields };
+enum { BmPresent, BmCapacity, BmStatus, BmUsbOnline, BmVoltage, BmCurrent, BmCounter, BmFull, BmFields };
 enum { BmIgnored, BmAnswer, BmCycleDone, BmNotified };
 
 typedef struct {
@@ -43,7 +43,7 @@ static inline void bmSubscribe(uint8_t out[28])
 }
 
 /* Coalesce events during a cycle. Keep the completed sample until the next GET. */
-static const uint8_t bmProperty[BmFields] = {2, 4, 0, 0};
+static const uint8_t bmProperty[BmFields] = {2, 4, 0, 0, 7, 9, 14, 17};
 
 static inline int bmNext(Battmgr *b, uint8_t out[24])
 {
@@ -103,7 +103,9 @@ static inline int bmReceive(Battmgr *b, const uint8_t *data, uint32_t length)
  * Do not infer full from a rounded percentage or assume the sign of current. */
 static inline int bmSample(const Battmgr *b, BatterySample *s)
 {
-    if (b->valid != (1u << BmFields) - 1) return 0;
+    // The last four fields are optional. A missing meter must not hide the pack.
+    const unsigned required = (1u << BmVoltage) - 1;
+    if ((b->valid & required) != required) return 0;
     const uint32_t status = b->value[BmStatus], capacity = b->value[BmCapacity];
     if (b->value[BmPresent] != 1 || capacity > 10000 || b->value[BmUsbOnline] > 1 ||
         status < 1 || status > 4) return 0;

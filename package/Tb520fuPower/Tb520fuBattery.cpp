@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Adapted from UniXNU-tb710fu@4c507c1 Tb710fuBattery.cpp. ADSP callbacks
 // only enqueue events. The work loop serializes all PMIC requests and IOKit updates.
+#include <kern/clock.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -12,6 +13,9 @@
 #include <libkern/c++/OSSymbol.h>
 #include "Tb710fuPowerLink.h"
 #include "Battmgr.h"
+#include "ArmCpuSleep.h"
+
+extern "C" volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 
 namespace {
 constexpr uint32_t kRequestMs = 2000, kRefreshMs = 15000, kRing = 16, kMessage = 560;
@@ -29,6 +33,38 @@ class Tb520fuBattery : public IOPMPowerSource {
     volatile uint32_t channelUp = 0, channelChanged = 0, channelLost = 0;
     bool wasUp = false, published = false;
     Battmgr bm = {};
+    struct Meter {
+        uint64_t seconds;
+        uint32_t counter, voltage, percent, external, entries, full;
+    } previous = {};
+
+    // Bracket standby with normal refreshes. Wall time may jump after early
+    // boot, so require a real platform entry before publishing a pair.
+    void meterGap(const BatterySample &s) {
+        clock_sec_t now;
+        clock_usec_t us;
+        clock_get_calendar_microtime(&now, &us);
+        const unsigned mask = (1u << BmCounter) | (1u << BmVoltage);
+        if ((bm.valid & mask) != mask) { previous = {}; return; }
+        Meter current = {static_cast<uint64_t>(now), bm.value[BmCounter],
+                         bm.value[BmVoltage], s.percent, static_cast<uint32_t>(s.external),
+                         armcpu_sleep_stats.entries, (bm.valid & (1u << BmFull)) ? bm.value[BmFull] : 0u};
+        if (previous.seconds && current.entries == previous.entries + 1 && current.seconds > previous.seconds) {
+            setProperty("LapisGapStartFullUAH", previous.full, 32);
+            setProperty("LapisGapEndFullUAH", current.full, 32);
+            setProperty("LapisGapEntry", current.entries, 32);
+            setProperty("LapisGapStart", previous.seconds, 64);
+            setProperty("LapisGapEnd", current.seconds, 64);
+            setProperty("LapisGapStartUAH", previous.counter, 32);
+            setProperty("LapisGapEndUAH", current.counter, 32);
+            setProperty("LapisGapStartUV", previous.voltage, 32);
+            setProperty("LapisGapEndUV", current.voltage, 32);
+            setProperty("LapisGapStartPercent", previous.percent, 32);
+            setProperty("LapisGapEndPercent", current.percent, 32);
+            setProperty("LapisGapExternal", previous.external | (current.external << 1), 32);
+        }
+        previous = current;
+    }
     Tb710fuPowerLink *link = nullptr;
 
     static void linkState(void *context, int up) {
@@ -78,6 +114,7 @@ class Tb520fuBattery : public IOPMPowerSource {
                        bm.valid, bm.errors, bm.timeouts);
             return;
         }
+        meterGap(s);
         setBatteryInstalled(true);
         setCurrentCapacity(s.percent);
         setMaxCapacity(100);
@@ -90,6 +127,14 @@ class Tb520fuBattery : public IOPMPowerSource {
         setTimeRemaining(0xffff);
         setProperty("LapisCapacityHundredths", bm.value[BmCapacity], 32);
         setProperty("LapisBatteryStatus", bm.value[BmStatus], 32);
+        // Report the raw firmware units separately from Apple's 0..100 capacity.
+        // The current field contains the signed two's complement wire value.
+        static const char *const names[] = {"LapisVoltageUV", "LapisCurrentRaw",
+                                           "LapisChargeCounterUAH", "LapisFullUAH"};
+        for (unsigned i = BmVoltage; i < BmFields; ++i) {
+            if (bm.valid & (1u << i)) setProperty(names[i - BmVoltage], bm.value[i], 32);
+            else removeProperty(names[i - BmVoltage]);
+        }
         setProperty("LapisBatteryCycle", bm.cycles, 32);
         updateStatus();
         if (!published) {
@@ -114,6 +159,7 @@ class Tb520fuBattery : public IOPMPowerSource {
                 self->request->cancelTimeout();
                 self->refresh->cancelTimeout();
                 self->bm = {};
+                self->previous = {};
                 self->wasUp = false;
             }
             if (up && !self->wasUp) {
