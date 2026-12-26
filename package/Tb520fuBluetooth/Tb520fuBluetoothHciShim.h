@@ -517,12 +517,17 @@ struct Tb520fuBtVscShim {
 
       struct Coding { uint8_t air, host; uint16_t hostBytesPerSecond; };
       Coding coding;
+      // macOS also requests transparent air coding after BD_VSC_ENA_WBS.
+      // As in Opd2515BtProto.h, let the radio encode mSBC and exchange PCM over HCI.
+      const bool wideband = bcmWideband || (accept ? wbsHandle != kNoHandle : wbsHandle == handle);
       switch (f[10] & 0x03u) {                // Air_Coding_Format
       case 0x00u:
-        if (bcmWideband || (accept ? wbsHandle != kNoHandle : wbsHandle == handle)) coding = {0x05u, 0x04u, 32000u};
+      case 0x03u:
+        if (wideband) coding = {0x05u, 0x04u, 32000u};
+        else if ((f[10] & 3u) == 3u) coding = {0x03u, 0x03u, 8000u};
         else coding = {0x02u, 0x04u, 16000u};
         break;
-      case 0x03u: coding = {0x03u, 0x03u, 8000u}; break;
+
       default:    return;                     // u-law and A-law air coding: no enhanced equivalent in hci_conn.c
       }
 
@@ -590,7 +595,7 @@ struct Tb520fuBtVscShim {
         case 0xfc7e:
             ev[2] = 4;
             evLen = 7;
-            if (plen == 0 || plen > 3) ev[6] = 0x12;
+            if (!plen || (plen > 3 && !(opcode == 0xfd02 && plen == 5))) ev[6] = 0x12;
             else bcmWideband = params[0] != 0;
             break;
         case 0xfc1c:
