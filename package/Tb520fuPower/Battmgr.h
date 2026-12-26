@@ -1,0 +1,116 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Read-only subset of UniXNU-tb710fu@4c507c1 Tb710fuBattmgr.c.
+ * lapis live.dts: /soc/qcom,pmic_glink/qcom,battery_charger.
+ * Only query the pack and USB input, never UCSI source supplies or wls_tx. */
+#pragma once
+#include <stdint.h>
+
+enum { BmOwner = 32778, BmSubscribe = 4, BmNotification = 7,
+       BmBatteryGet = 0x30, BmUsbGet = 0x32 };
+enum { BmPresent, BmCapacity, BmStatus, BmUsbOnline, BmFields };
+enum { BmIgnored, BmAnswer, BmCycleDone, BmNotified };
+
+typedef struct {
+    uint32_t value[BmFields];
+    unsigned cursor, inFlight, pending, valid;
+    uint32_t cycles, errors, timeouts;
+} Battmgr;
+
+typedef struct {
+    unsigned percent;
+    int external, charging, full, critical;
+} BatterySample;
+
+static inline void put32(uint8_t *p, uint32_t v)
+{
+    for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static inline uint32_t le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static inline void bmSubscribe(uint8_t out[28])
+{
+    put32(out, BmOwner);
+    put32(out + 4, 1);
+    put32(out + 8, BmSubscribe);
+    put32(out + 12, 0);
+    put32(out + 16, 0);
+    put32(out + 20, 1);
+    put32(out + 24, 100);
+}
+
+/* Coalesce events during a cycle. Keep the completed sample until the next GET. */
+static const uint8_t bmProperty[BmFields] = {2, 4, 0, 0};
+
+static inline int bmNext(Battmgr *b, uint8_t out[24])
+{
+    if (b->inFlight) return 0;
+    if (!b->cursor) {
+        if (!b->pending) return 0;
+        b->pending = b->valid = 0;
+    }
+    put32(out, BmOwner);
+    put32(out + 4, 1);
+    put32(out + 8, b->cursor == BmUsbOnline ? BmUsbGet : BmBatteryGet);
+    put32(out + 12, 0);
+    put32(out + 16, bmProperty[b->cursor]);
+    put32(out + 20, 0);
+    b->inFlight = 1;
+    return 1;
+}
+
+static inline int bmAdvance(Battmgr *b)
+{
+    b->inFlight = 0;
+    if (++b->cursor < BmFields) return BmAnswer;
+    b->cycles++;
+    b->cursor = 0;
+    return BmCycleDone;
+}
+
+static inline int bmTimeout(Battmgr *b)
+{
+    if (!b->inFlight) return BmIgnored;
+    b->timeouts++;
+    return bmAdvance(b);
+}
+
+static inline int bmReceive(Battmgr *b, const uint8_t *data, uint32_t length)
+{
+    if (length < 12 || le32(data) != BmOwner) return BmIgnored;
+    const uint32_t op = le32(data + 8);
+    if (op == BmNotification && length >= 16) {
+        b->pending = 1;
+        return BmNotified;
+    }
+    if (!b->inFlight || length < 24 || le32(data + 4) != 1) return BmIgnored;
+    const unsigned i = b->cursor;
+    if (op != (i == BmUsbOnline ? BmUsbGet : BmBatteryGet) ||
+        le32(data + 12) != bmProperty[i]) return BmIgnored;
+    if (le32(data + 20)) b->errors++;
+    else {
+        b->value[i] = le32(data + 16);
+        b->valid |= 1u << i;
+    }
+    return bmAdvance(b);
+}
+
+/* Never report a failed read as an empty pack or combine different refreshes.
+ * POWER_SUPPLY_STATUS and USB online are independent (charge hold, unplug).
+ * Do not infer full from a rounded percentage or assume the sign of current. */
+static inline int bmSample(const Battmgr *b, BatterySample *s)
+{
+    if (b->valid != (1u << BmFields) - 1) return 0;
+    const uint32_t status = b->value[BmStatus], capacity = b->value[BmCapacity];
+    if (b->value[BmPresent] != 1 || capacity > 10000 || b->value[BmUsbOnline] > 1 ||
+        status < 1 || status > 4) return 0;
+    s->percent = (capacity + 50) / 100;
+    s->external = b->value[BmUsbOnline] == 1;
+    s->charging = s->external && status == 1;
+    s->full = s->external && status == 4;
+    s->critical = !s->external && s->percent <= 2;
+    return 1;
+}

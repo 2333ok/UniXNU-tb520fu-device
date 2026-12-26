@@ -159,6 +159,7 @@ kernel_args = [
   "gpu-addon=1",
   "adsp=2",
   "audio=4",
+  "battery=1",
   "gpu-stock-dvfs=1",
   "-noprogress",
 ]

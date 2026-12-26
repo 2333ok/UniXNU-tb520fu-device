@@ -31,6 +31,10 @@ extern "C" void tb520fu_touch_start(void);
 extern "C" void tb520fu_keys_start(void);
 extern "C" void tb520fu_audio_meta_init(void) __asm__("__GLOBAL__sub_I_Tb520fuAudioService.cpp");
 extern "C" void tb520fu_audio_start(void);
+extern "C" void tb520fu_battery_meta_init(void) __asm__("__GLOBAL__sub_I_Tb520fuBattery.cpp");
+extern "C" void tb520fu_battery_start(void);
+extern "C" void tb710fu_adsp_probe(void);
+extern "C" void lapis_adsp_run(void);
 extern "C" void tb520fu_pogo_start(void);
 extern "C" void tb710fu_a750_prepare_firmware(void);
 extern "C" void native_tb520fu_gop_display_start(void);
@@ -317,6 +321,7 @@ extern "C" void native_tb520fu_services_start(void)
     }
     tb520fu_aks_meta_init();
     tb520fu_audio_meta_init();
+    tb520fu_battery_meta_init();
     if (aesParentOk) tb520fu_aes_meta_init();
     OSReturn status = OSMetaClass::postModLoad(handle);
     if (status != kOSReturnSuccess) {
@@ -363,7 +368,16 @@ extern "C" void native_tb520fu_services_start(void)
     tb520fu_touch_start();
     tb520fu_keys_start();
     tb520fu_pogo_start();
+    // Register both clients before the DSP sends its one-shot GLINK OPENs.
+    uint32_t battery = 0, adsp = 0;
+    PE_parse_boot_argn("battery", &battery, sizeof battery);
+    PE_parse_boot_argn("adsp", &adsp, sizeof adsp);
+    if (battery && adsp == 2) {
+        tb710fu_adsp_probe();
+        tb520fu_battery_start();
+    }
     tb520fu_audio_start();
+    if (battery && adsp == 2) lapis_adsp_run(); // Also poll when audio is disabled.
 
     tb520fu_ethernet_probe();
 #if defined(XNU_TB520FU_CDC) && XNU_TB520FU_CDC

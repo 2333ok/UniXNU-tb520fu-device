@@ -739,6 +739,7 @@ extern "C" void tb710fu_adsp_report(void) {
 }
 
 extern "C" void tb710fu_adsp_probe(void) {
+    if (gClientLock) return;
     unsigned mode = 0;
     if (!PE_parse_boot_argn("adsp", &mode, sizeof mode) || !mode || native_tb710fu_adsp_stats[0]) return;
     // Extract before kern_exec releases the addon. No Data-volume fallback.
@@ -755,9 +756,11 @@ extern "C" void tb710fu_adsp_probe(void) {
     gClientLock = IOLockAlloc();
 }
 
-// The DSP sends OPEN once. Install the adsp_apps client before polling GLINK.
+// Called serially at service bootstrap by audio and battery. Launch only once.
 extern "C" void lapis_adsp_run(void) {
-    if (!gClientLock) return;
+    static bool started;
+    if (!gClientLock || started) return;
+    started = true;
     thread_t thread = nullptr;
     if (kernel_thread_start(adspThread, nullptr, &thread) != KERN_SUCCESS) {
         release(gDtbImage);
