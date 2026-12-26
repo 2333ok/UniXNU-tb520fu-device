@@ -30,6 +30,16 @@ int main() {
     assert(thermal(Hot,870,true)==Critical && thermal(Critical,830,true)==Critical);
     assert(thermal(Normal,500,false)==Critical);
     assert(scaled(500,500000,2500000)==100 && scaled(985,500000,2500000)==985);
+    Envelope e{};
+    assert(e.update(Normal,false,750)==Normal);
+    assert(e.update(Normal,true,679)==Normal);
+    assert(e.update(Normal,true,680)==Warm);
+    for (unsigned n=0;n<63;++n) assert(e.update(Normal,false,600)==Warm);
+    assert(e.update(Normal,false,600)==Normal);
+    assert(e.update(Warm,false,780)==Warm);
+    assert(e.update(Hot,true,850)==Hot);
+    assert(e.update(Critical,false,500)==Critical);
+    assert(e.update(Normal,false,500)==Warm);
     Demand d{};
     assert(d.cpu(l,0,1000,false,Normal)==3);
     for(int i=0;i<2;i++) assert(d.cpu(l,0,0,false,Normal)==3);

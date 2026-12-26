@@ -74,7 +74,8 @@ Domain domains[5];
 Window banks[2];
 unsigned cpuDomain[8], busy[4], mode, samples, invalid, parks, heatCount[4];
 int temp, peakTemp;
-Heat heat;
+Heat heat, instant;
+Envelope envelope;
 bool parked, resetSample;
 IOLock *lock;
 
@@ -120,8 +121,7 @@ bool sample() {
     if (high>peakTemp) peakTemp=high;
     if (!valid) ++invalid;
     int gpu=tb710fu_a750_temp_deci_c();
-    heat=thermal(heat,gpu>high?gpu:high,valid);
-    ++heatCount[heat];
+    instant=thermal(instant,gpu>high?gpu:high,valid);
     return valid;
 }
 
@@ -180,9 +180,14 @@ void run(void *,wait_result_t) {
             unsigned demand=scaled(busy[d],w.levels.khz[w.demand.at],w.levels.khz[w.levels.n-1]);
             sum+=demand;
             if (demand>peak) peak=demand;
-            w.demand.cpu(w.levels,d,busy[d],frame,heat);
         }
         bool sustained=load.update(util) || sum>=2000;
+        heat=envelope.update(instant,sustained,temp);
+        ++heatCount[instant];
+        for (unsigned d=0;d<4;d++) {
+            auto &w=domains[d];
+            w.demand.cpu(w.levels,d,busy[d],frame,heat);
+        }
         auto &l=domains[4];
         unsigned target=l3(l.levels.n-1,peak,frame,sustained);
         unsigned cap=heat==Critical?l.levels.khz[0]:heat>=Hot?960000u:heat==Warm?1344000u:UINT32_MAX;
@@ -213,7 +218,7 @@ extern "C" void lapis_cpu_standby(bool entering) {
         parked=entering;
         resetSample=true;
         if (entering) ++parks;
-        else sample();
+        else { sample(); envelope={}; heat=instant; }
         if (mode==4) {
             for (auto &w:domains) {
                 unsigned at=entering || heat!=Normal ? 0 : w.levels.floor(1344000);
@@ -233,8 +238,8 @@ extern "C" void lapis_cpu_report() {
     auto *gate=__atomic_load_n(&lock,__ATOMIC_ACQUIRE);
     if (!gate) { IOLog("lapis cpu: inactive\n"); return; }
     IOLockLock(gate);
-    IOLog("lapis cpu: mode=%u n=%u parks=%u temp=%d peak=%d bad=%u heat=%u hist=%u/%u/%u/%u\n",
-        mode,samples,parks,temp,peakTemp,invalid,heat,heatCount[0],heatCount[1],heatCount[2],heatCount[3]);
+    IOLog("lapis cpu: mode=%u n=%u parks=%u temp=%d peak=%d bad=%u heat=%u sensor=%u hist=%u/%u/%u/%u\n",
+        mode,samples,parks,temp,peakTemp,invalid,heat,instant,heatCount[0],heatCount[1],heatCount[2],heatCount[3]);
     for (unsigned d=0;d<5;d++) {
         auto &w=domains[d];
         IOLog("lapis cpu: d%u load=%u vote=%u row=%u live=%u changes=%u range=%u-%u\n",d,

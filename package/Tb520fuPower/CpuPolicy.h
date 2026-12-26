@@ -51,6 +51,17 @@ inline Heat thermal(Heat previous,int deci,bool valid) {
     return Normal;
 }
 
+// Preserve the hardware-temperature safety path. Hold the Saver ceiling
+// across task migrations and brief cooling between consecutive hot bursts.
+struct Envelope {
+    unsigned remaining;
+    Heat update(Heat instant, bool sustained, int deci) {
+        if (instant >= Warm || (sustained && deci >= 680)) remaining = 64;
+        else if (remaining) --remaining;
+        return instant == Normal && remaining ? Warm : instant;
+    }
+};
+
 struct Demand {
     unsigned at, down;
     unsigned choose(const Levels &l,unsigned target,unsigned cap) {
