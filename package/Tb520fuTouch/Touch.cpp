@@ -9,44 +9,14 @@
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <libkern/c++/OSData.h>
-#include <libkern/c++/OSNumber.h>
-#include <libkern/c++/OSSymbol.h>
-#include <mach/kmod.h>
-#include <ptrauth.h>
-#include "Tb710fuInputHidSlots.h"
+#include "../Tb520fuHid/Hid.h"
 #include "../Tb520fuA750/Tb710fuAddon.h"
 #include "NativeAdrenoSha256.h"
 extern "C" {
 #include "TouchProtocol.h"
 }
-extern kmod_info_t g_kernel_kmod_info;
-
 namespace {
 #define TOUCH_LOG(fmt, ...) IOLog("TB520FU touch: " fmt, ##__VA_ARGS__)
-uint64_t table[TB710FU_HID_VTABLE_SLOTS];
-IOBufferMemoryDescriptor *report;
-IOService *device;
-const OSMetaClass *touchMeta;
-
-class TouchMeta final : public OSMetaClass {
-public:
-    static void *operator new(size_t, void *p) noexcept { return p; }
-    TouchMeta(const OSMetaClass *parent)
-        : OSMetaClass("Tb520fuTouch", parent, TB710FU_HID_INSTANCE_BYTES) {}
-    OSObject *alloc() const override { return nullptr; }
-};
-alignas(TouchMeta) unsigned char metaStorage[sizeof(TouchMeta)];
-
-const OSMetaClass *getMeta(const void *) { return touchMeta; }
-OSNumber *vendor(const void *) { return OSNumber::withNumber(0x17ef, 32); }
-OSNumber *product(const void *) { return OSNumber::withNumber(1, 32); }
-IOReturn descriptor(const void *, IOMemoryDescriptor **out)
-{
-    if (!out) return kIOReturnBadArgument;
-    *out = IOBufferMemoryDescriptor::withBytes(tb520fu_hid_touch_descriptor,
-        tb520fu_hid_touch_descriptor_bytes, kIODirectionNone);
-    return *out ? kIOReturnSuccess : kIOReturnNoMemory;
-}
 void compute_display_container_uuid(char out[37])
 {
     /* Exact FNV-1a v5 UUID used by NativeLegacyDisplay::containerID() so
@@ -82,121 +52,27 @@ void compute_display_container_uuid(char out[37])
              u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
 }
 
-constexpr uint16_t kMetaClassBaseDiversity = 0xcda1; // OSMetaClassBase
-
-bool is_kernel_pointer(const void *pointer)
-{
-    const uintptr_t value = (uintptr_t)pointer;
-
-    /* Kernel text and data are canonical addresses above 0xfffff00000000000;
-     * an authentication failure leaves a poisoned pointer outside that range. */
-    return value >= (uintptr_t)0xfffff00000000000ULL && value != (uintptr_t)~0ULL;
-}
-void install_hid_override(uint64_t *table, unsigned slot, void *function)
-{
-    void *raw = ptrauth_strip(function, ptrauth_key_function_pointer);
-    table[slot] = (uint64_t)(uintptr_t)ptrauth_sign_unauthenticated(
-        raw, ptrauth_key_function_pointer,
-        ptrauth_blend_discriminator(&table[slot], tb710fu_hid_slot_diversity[slot]));
-}
-
-bool adopt_vtable(::IOService *device, uint64_t *table)
-{
-    /* The live object's vptr is signed with the C++ vtable key; strip it before
-     * treating the result as a table of function pointers. */
-    void *live = ptrauth_strip(*(void **)(void *)device, ptrauth_key_cxx_vtable_pointer);
-    unsigned index;
-
-    if (!live || !is_kernel_pointer(live)) {
-        TOUCH_LOG("hid: live vtable pointer unusable\n");
-        return false;
-    }
-    for (index = 0u; index < TB710FU_HID_VTABLE_SLOTS; ++index) {
-        const uint64_t entry = ((const uint64_t *)live)[index];
-        const void *raw = ptrauth_strip((const void *)(uintptr_t)entry,
-                                        ptrauth_key_function_pointer);
-
-        if (!entry || !is_kernel_pointer(raw)) {
-            TOUCH_LOG("hid: slot %u does not strip to kernel text\n", index);
-            return false;
-        }
-        table[index] = (uint64_t)(uintptr_t)ptrauth_sign_unauthenticated(
-            (void *)raw, ptrauth_key_function_pointer,
-            ptrauth_blend_discriminator((void *)&table[index],
-                                        tb710fu_hid_slot_diversity[index]));
-    }
-    /* Expose the runtime metaclass and replace the family's pure virtual
-     * newReportDescriptor with the implementation for this probe. */
-    install_hid_override(table, TB710FU_HID_SLOT_GET_META_CLASS, (void *)&getMeta);
-    install_hid_override(table, 278, (void *)&vendor);
-    install_hid_override(table, 279, (void *)&product);
-    install_hid_override(table, TB710FU_HID_SLOT_NEW_REPORT_DESC, (void *)&descriptor);
+struct TouchProfile {
+    static constexpr auto name = "Tb520fuTouch";
+    static constexpr unsigned productID = 1;
+    static constexpr unsigned reportBytes = TB520FU_HID_TOUCH_BYTES;
+    static const uint8_t *descriptor() { return tb520fu_hid_touch_descriptor; }
+    static unsigned descriptorBytes() { return tb520fu_hid_touch_descriptor_bytes; }
+    static void configure(IOService *device)
     {
-        void *vptr = ptrauth_sign_unauthenticated(
-            (void *)table, ptrauth_key_cxx_vtable_pointer,
-            ptrauth_blend_discriminator((void *)device, kMetaClassBaseDiversity));
-
-        *(void **)(void *)device = vptr;
+        char uuid[37];
+        compute_display_container_uuid(uuid);
+        device->setProperty("Product", "TB520FU Touchscreen");
+        device->setProperty("Transport", "SPI");
+        device->setProperty("kUSBContainerID", uuid);
+        device->setProperty("displayUUID", uuid);
+        device->setProperty("DisplayIntegrated", kOSBooleanTrue);
+        device->setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
+        device->setProperty("PrimaryUsagePage", 13, 32);
+        device->setProperty("PrimaryUsage", 4, 32);
     }
-    return true;
-}
-
-bool startHid()
-{
-    const OSSymbol *name = OSSymbol::withCString("IOHIDDevice");
-    if (!name) return false;
-    const auto *parent = OSMetaClass::getMetaClassWithName(name);
-    name->release();
-    IOService *resources = IOService::getResourceService();
-    if (!resources || !parent || parent->getClassSize() != TB710FU_HID_INSTANCE_BYTES) return false;
-    // IOHIDDevice is abstract. Call its family constructor with our runtime subclass.
-    const uintptr_t slide = (uintptr_t)parent - 0xfffffff00cc24958ULL;
-    if (slide & 0x3fff) return false;
-    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
-    if (!handle) return false;
-    touchMeta = new (metaStorage) TouchMeta(parent);
-    if (OSMetaClass::postModLoad(handle) != kOSReturnSuccess) return false;
-
-    void *obj = OSObject::operator new(TB710FU_HID_INSTANCE_BYTES);
-    if (!obj) return false;
-    memset(obj, 0, TB710FU_HID_INSTANCE_BYTES);
-    using Constructor = void (*)(void *, const OSMetaClass *);
-    auto construct = reinterpret_cast<Constructor>(ptrauth_sign_unauthenticated(
-        (void *)(0xfffffff00ab353f0ULL + slide), ptrauth_key_function_pointer, 0));
-    construct(obj, touchMeta);
-    device = reinterpret_cast<IOService *>(obj);
-    if (!adopt_vtable(device, table) || !device->init()) {
-        device->release();
-        return false;
-    }
-    char uuid[37];
-    compute_display_container_uuid(uuid);
-    device->setProperty("Product", "TB520FU Touchscreen");
-    device->setProperty("Transport", "SPI");
-    device->setProperty("VendorID", 0x17ef, 32);
-    device->setProperty("ProductID", 1, 32);
-    device->setProperty("VersionNumber", 0x100, 32);
-    device->setProperty("kUSBContainerID", uuid);
-    device->setProperty("displayUUID", uuid);
-    device->setProperty("DisplayIntegrated", kOSBooleanTrue);
-    device->setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
-    device->setProperty("PrimaryUsagePage", 13, 32);
-    device->setProperty("PrimaryUsage", 4, 32);
-    device->setProperty("Built-In", kOSBooleanTrue);
-    device->setProperty("HIDDefaultBehavior", kOSBooleanTrue);
-    report = IOBufferMemoryDescriptor::withCapacity(TB520FU_HID_TOUCH_BYTES, kIODirectionNone);
-    if (report && device->attach(resources)) {
-        if (device->start(resources)) {
-            device->registerService();
-            TOUCH_LOG("finger HID ready displayUUID=%s\n", uuid);
-            return true;
-        }
-        device->detach(resources);
-    }
-    if (report) report->release();
-    device->release();
-    return false;
-}
+};
+using TouchHid = Tb520fuHid<TouchProfile>;
 
 struct Region {
     IOMemoryMap *keep;
@@ -212,25 +88,6 @@ bool map_region(uint64_t phys, uint64_t length, Region &region)
     memory->release();
     region.va = region.keep ? (uintptr_t)region.keep->getVirtualAddress() : 0;
     return region.va != 0;
-}
-
-typedef IOReturn (*HidReportFunction)(::IOService *, IOMemoryDescriptor *, uint32_t, uint32_t);
-
-IOReturn submit_report(::IOService *device, uint64_t *table, IOBufferMemoryDescriptor *report,
-                       const uint8_t *bytes, unsigned length)
-{
-    const unsigned slot = TB710FU_HID_SLOT_HANDLE_REPORT;
-    void *function;
-
-    if (!device || !table || !report || !bytes || length == 0u) return kIOReturnBadArgument;
-    report->setLength(length);
-    if (report->writeBytes(0, bytes, length) != length) return kIOReturnNoSpace;
-    function = ptrauth_auth_and_resign(
-        (void *)(uintptr_t)table[slot], ptrauth_key_function_pointer,
-        ptrauth_blend_discriminator(&table[slot], tb710fu_hid_slot_diversity[slot]),
-        ptrauth_key_function_pointer, 0);
-    if (!function) return kIOReturnNotPermitted;
-    return ((HidReportFunction)function)(device, report, 0u /* kIOHIDReportTypeInput */, 0u);
 }
 
 // SE4 FIFO is disabled on lapis. Only the touch worker owns GPIO 48..51.
@@ -366,7 +223,7 @@ void poll(uint8_t *firmware)
             failures = 0;
         }
         if (!n || !memcmp(&previous, &next, sizeof(next))) continue;
-        if (submit_report(device, table, report, bytes, n) != kIOReturnSuccess) continue;
+        if (TouchHid::submit(bytes, n) != kIOReturnSuccess) continue;
         previous = next;
     }
 }
@@ -375,7 +232,7 @@ void worker(void *arg, wait_result_t)
 {
     auto *firmware = static_cast<uint8_t *>(arg);
     bool ready = preparePanel(firmware);
-    if (ready && startHid()) poll(firmware);
+    if (ready && TouchHid::start()) poll(firmware);
     tb710fu_a750_addon_free(firmware, firmwareSize);
     if (gSpiPins.keep) gSpiPins.keep->release();
     TOUCH_LOG("initialization failed\n");
