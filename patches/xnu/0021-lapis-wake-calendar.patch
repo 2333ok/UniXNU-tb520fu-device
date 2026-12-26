@@ -1,0 +1,54 @@
+Subject: [PATCH] lapis: account for suspend-to-idle in the wake calendar
+Adapt onepluspad-2pro-macos@10050313 sm8750/k27/0062 to ArmCpu.
+The always-on counter is already scaled by ml_get_hwclock. Capture the
+interval removed by cpu_timebase_init, then consume it once in the
+legacy UTC path. Keep absolute time paused and leave XNU in charge of
+continuous time, commpage updates and timer adjustment.
+
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -101,6 +101,7 @@
+ #endif
+ void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;
+ unsigned int lapis_wake_ready;
++uint64_t lapis_sleep_interval;
+ extern void arm64_force_wfi_clock_gate(void);
+ #if defined(APPLETYPHOON)
+ // <rdar://problem/15827409>
+@@ -1005,7 +1006,13 @@
+ 		 *
+ 		 * This ensures that mach_absolute_time() stops ticking across sleep.
+ 		 */
+-		rtclock_base_abstime = wake_abstime - ml_get_hwclock();
++		uint64_t now = ml_get_hwclock();
++		uint64_t before = wake_abstime - rtclock_base_abstime;
++		rtclock_base_abstime = wake_abstime - now;
++		if (arm64_platform_sleep_hook && __atomic_load_n(&lapis_wake_ready, __ATOMIC_ACQUIRE)) {
++			/* A counter reset is not a multi-century sleep. */
++			__atomic_store_n(&lapis_sleep_interval, now > before ? now - before : 0, __ATOMIC_RELEASE);
++		}
+ 	} else if (from_boot) {
+ #if DEBUG || DEVELOPMENT
+ 		if (PE_parse_boot_argn("timebase_offset", &timebase_offset, sizeof(timebase_offset))) {
+--- a/osfmk/kern/clock.c
++++ b/osfmk/kern/clock.c
+@@ -1294,7 +1294,17 @@
+ 		/*
+ 		 * Get UTC time and corresponding sys time
+ 		 */
+-		PEGetUTCTimeOfDay(&wake_sec, &wake_usec);
+-		wake_abs = mach_absolute_time();
++		extern uint64_t lapis_sleep_interval;
++		uint64_t slept = __atomic_exchange_n(&lapis_sleep_interval, 0, __ATOMIC_ACQUIRE);
++		if (slept) {
++			clock_sec_t sec;
++			clock_usec_t usec;
++			absolutetime_to_microtime(slept, &sec, &usec);
++			clock_get_calendar_absolute_and_microtime(&wake_sec, &wake_usec, &wake_abs);
++			TIME_ADD(wake_sec, sec, wake_usec, usec, USEC_PER_SEC);
++		} else {
++			PEGetUTCTimeOfDay(&wake_sec, &wake_usec);
++			wake_abs = mach_absolute_time();
++		}
+ 		absolutetime_to_microtime(wake_abs, &wake_sys_sec, &wake_sys_usec);
+ 	}
