@@ -45,6 +45,8 @@ extern "C" void tb520fu_wifi_start(void);
 extern "C" void tb520fu_bluetooth_probe(void);
 extern "C" void tb520fu_iris33_start(void) __attribute__((weak_import));
 extern "C" void tb520fu_sensors_start(void) __attribute__((weak_import));
+extern "C" void tb520fu_otg_meta_init(void) __asm__("__GLOBAL__sub_I_Tb520fuOtg.cpp") __attribute__((weak_import));
+extern "C" void tb520fu_otg_start(void) __attribute__((weak_import));
 extern "C" void tb710fu_a750_prepare_firmware(void);
 extern "C" void native_tb520fu_gop_display_start(void);
 #if defined(XNU_TB520FU_CDC) && XNU_TB520FU_CDC
@@ -333,6 +335,7 @@ extern "C" void native_tb520fu_services_start(void)
     tb520fu_aks_meta_init();
     tb520fu_audio_meta_init();
     tb520fu_battery_meta_init();
+    if (tb520fu_otg_meta_init) tb520fu_otg_meta_init();
     if (aesParentOk) tb520fu_aes_meta_init();
     OSReturn status = OSMetaClass::postModLoad(handle);
     if (status != kOSReturnSuccess) {
@@ -402,6 +405,7 @@ extern "C" void native_tb520fu_services_start(void)
 
     tb520fu_ethernet_probe();
     if (tb520fu_iris33_start) tb520fu_iris33_start();
+    if (tb520fu_otg_start) tb520fu_otg_start();
 #if defined(XNU_TB520FU_CDC) && XNU_TB520FU_CDC
     if (tb710fu_cdc_owns_display()) {
         printf("TB520FU Services: A750/GopDisplay deferred to USB CDC-ACM worker\n");

@@ -13,19 +13,24 @@
 #include <libkern/c++/OSSymbol.h>
 #include "Tb710fuPowerLink.h"
 #include "Battmgr.h"
+#include "QcomUcsi.h"
 #include "ArmCpuSleep.h"
 
-extern "C" volatile struct armcpu_sleep_stats armcpu_sleep_stats;
+extern "C" {
+extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
+void tb520fu_otg_ucsi_update(int connected, int usb, int partner, uint32_t status) __attribute__((weak_import));
+}
 
 namespace {
 constexpr uint32_t kRequestMs = 2000, kRefreshMs = 15000, kRing = 16, kMessage = 560;
+static_assert(kMessage >= QCOM_UCSI_MAX_MESSAGE, "GLINK intents must hold UCSI 2.x");
 constexpr char kChannel[] = "PMIC_RTR_ADSP_APPS";
 }
 
 class Tb520fuBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(Tb520fuBattery)
     IOWorkLoop *loop = nullptr;
-    IOTimerEventSource *request = nullptr, *refresh = nullptr;
+    IOTimerEventSource *request = nullptr, *refresh = nullptr, *ucsiTimer = nullptr;
     IOInterruptEventSource *inbox = nullptr;
     IOSimpleLock *ringLock = nullptr;
     struct {uint32_t length; uint8_t data[kMessage];} ring[kRing];
@@ -33,6 +38,8 @@ class Tb520fuBattery : public IOPMPowerSource {
     volatile uint32_t channelUp = 0, channelChanged = 0, channelLost = 0;
     bool wasUp = false, published = false;
     Battmgr bm = {};
+    QcomUcsi ucsi = {};
+    uint32_t ucsiPending = 0;
     struct Meter {
         uint64_t seconds;
         uint32_t counter, voltage, percent, external, entries, full;
@@ -81,7 +88,9 @@ class Tb520fuBattery : public IOPMPowerSource {
     }
     static void linkReceive(void *context, const uint8_t *data, uint32_t length) {
         Tb520fuBattery *self = static_cast<Tb520fuBattery *>(context);
-        if (length < 12 || le32(data) != BmOwner) return;
+        if (length < 12) return;
+        const uint32_t owner = le32(data);
+        if (owner != BmOwner && owner != QCOM_UCSI_OWNER) return;
         IOSimpleLockLock(self->ringLock);
         if (self->ringCount < kRing && length <= kMessage) {
             auto &slot = self->ring[(self->ringHead + self->ringCount) % kRing];
@@ -91,6 +100,70 @@ class Tb520fuBattery : public IOPMPowerSource {
         }
         IOSimpleLockUnlock(self->ringLock);
         self->inbox->interruptOccurred(nullptr, nullptr, 0);
+    }
+
+    void reportUcsi() {
+        setProperty("Tb520fuUcsiState", static_cast<uint64_t>(ucsi.state), 32);
+        setProperty("Tb520fuUcsiVersion", ucsi.version, 32);
+        setProperty("Tb520fuUcsiStatusValid", ucsi.status_valid ? kOSBooleanTrue : kOSBooleanFalse);
+        setProperty("Tb520fuUcsiStatus", ucsi.status_valid ? ucsi.status : 0, 32);
+        setProperty("Tb520fuUcsiRDO", ucsi.status_valid ? ucsi.rdo : 0, 32);
+    }
+    void sendUcsi(const uint8_t *data, uint32_t length) {
+        if (length && !tb710fu_power_link_send(link, data, length)) {
+            ucsiPending = ucsi_get32(data + 8);
+            ucsiTimer->setTimeoutMS(5000);
+        } else if (length) {
+            ucsi.state = kUcsiFailed;
+            ucsi.status_valid = 0;
+        } else if (ucsi.polling && ucsi.state != kUcsiFailed) {
+            ucsiTimer->setTimeoutMS(kUcsiPollMs);
+        }
+        reportUcsi();
+    }
+    void receiveUcsi(const uint8_t *data, uint32_t length) {
+        if (!wasUp || length < 12 || ucsi.state == kUcsiFailed) return;
+        const uint32_t opcode = ucsi_get32(data + 8);
+        if (opcode == kUcsiOpNotify) {
+            if (ucsiPending || ucsi.polling || ucsi.state != kUcsiReady) return;
+        } else {
+            if (!ucsiPending || opcode != ucsiPending) return;
+            if (opcode == kUcsiOpRead && length != 64 && length != QCOM_UCSI_MAX_MESSAGE) return;
+            if (opcode == kUcsiOpWrite && length != 16) return;
+            ucsiTimer->cancelTimeout();
+            ucsiPending = 0;
+            if (ucsi_get32(data + length - 4)) {
+                ucsi.state = kUcsiFailed;
+                ucsi.status_valid = 0;
+                reportUcsi();
+                return;
+            }
+        }
+        uint8_t out[QCOM_UCSI_MAX_MESSAGE];
+        const uint32_t changes = ucsi.changes;
+        const bool firstStatus = !ucsi.status_valid;
+        const uint32_t n = ucsi_receive(&ucsi, data, length, out);
+        sendUcsi(out, n);
+        if (ucsi.status_valid && tb520fu_otg_ucsi_update) {
+            tb520fu_otg_ucsi_update(ucsi.connected, ucsi.usb, ucsi.partner, ucsi.status);
+        }
+        if (ucsi.changes != changes || (firstStatus && ucsi.status_valid)) {
+            bm.pending = 1;
+            pump();
+        }
+    }
+    static void ucsiAction(OSObject *owner, IOTimerEventSource *) {
+        Tb520fuBattery *self = OSDynamicCast(Tb520fuBattery, owner);
+        if (!self || !self->wasUp) return;
+        if (self->ucsiPending) {
+            self->ucsiPending = 0;
+            self->ucsi.state = kUcsiFailed;
+            self->ucsi.status_valid = 0;
+        }
+        uint8_t out[QCOM_UCSI_MAX_MESSAGE];
+        const uint32_t n = self->ucsi.state == kUcsiFailed ? 0 : ucsi_tick(&self->ucsi, out);
+        if (self->ucsi.state == kUcsiFailed) self->ucsi.status_valid = 0;
+        self->sendUcsi(out, n);
     }
 
     void pump() {
@@ -158,6 +231,10 @@ class Tb520fuBattery : public IOPMPowerSource {
             if (__atomic_exchange_n(&self->channelLost, 0u, __ATOMIC_ACQ_REL)) {
                 self->request->cancelTimeout();
                 self->refresh->cancelTimeout();
+                self->ucsiTimer->cancelTimeout();
+                self->ucsiPending = 0;
+                self->ucsi = {};
+                self->reportUcsi();
                 self->bm = {};
                 self->previous = {};
                 self->wasUp = false;
@@ -169,6 +246,8 @@ class Tb520fuBattery : public IOPMPowerSource {
                 tb710fu_power_link_send(self->link, enable, sizeof enable);
                 self->bm.pending = 1;
                 self->pump();
+                uint8_t ucsiOut[QCOM_UCSI_MAX_MESSAGE];
+                self->sendUcsi(ucsiOut, ucsi_start(&self->ucsi, ucsiOut));
                 self->refresh->setTimeoutMS(kRefreshMs);
             }
         }
@@ -185,7 +264,12 @@ class Tb520fuBattery : public IOPMPowerSource {
             }
             IOSimpleLockUnlock(self->ringLock);
             if (!length) break;
-            if (self->wasUp) self->handle(bmReceive(&self->bm, data, length));
+            if (!self->wasUp) continue;
+            if (length >= 12 && ucsi_get32(data) == QCOM_UCSI_OWNER) {
+                self->receiveUcsi(data, length);
+                continue;
+            }
+            self->handle(bmReceive(&self->bm, data, length));
         }
     }
     static void requestAction(OSObject *owner, IOTimerEventSource *) {
@@ -207,10 +291,12 @@ public:
         inbox = IOInterruptEventSource::interruptEventSource(this, &Tb520fuBattery::inboxAction);
         request = IOTimerEventSource::timerEventSource(this, &Tb520fuBattery::requestAction);
         refresh = IOTimerEventSource::timerEventSource(this, &Tb520fuBattery::refreshAction);
-        if (loop && ringLock && inbox && request && refresh &&
+        ucsiTimer = IOTimerEventSource::timerEventSource(this, &Tb520fuBattery::ucsiAction);
+        if (loop && ringLock && inbox && request && refresh && ucsiTimer &&
             loop->addEventSource(inbox) == kIOReturnSuccess &&
             loop->addEventSource(request) == kIOReturnSuccess &&
-            loop->addEventSource(refresh) == kIOReturnSuccess) {
+            loop->addEventSource(refresh) == kIOReturnSuccess &&
+            loop->addEventSource(ucsiTimer) == kIOReturnSuccess) {
             const Tb710fuPowerLinkClient client = {&Tb520fuBattery::linkState, &Tb520fuBattery::linkReceive};
             link = tb710fu_power_link_acquire(kChannel, kMessage, 4, &client, this);
             if (link) return true;
@@ -219,10 +305,12 @@ public:
             if (inbox) loop->removeEventSource(inbox);
             if (request) loop->removeEventSource(request);
             if (refresh) loop->removeEventSource(refresh);
+            if (ucsiTimer) loop->removeEventSource(ucsiTimer);
         }
         OSSafeReleaseNULL(inbox);
         OSSafeReleaseNULL(request);
         OSSafeReleaseNULL(refresh);
+        OSSafeReleaseNULL(ucsiTimer);
         OSSafeReleaseNULL(loop);
         if (ringLock) IOSimpleLockFree(ringLock);
         return false;
