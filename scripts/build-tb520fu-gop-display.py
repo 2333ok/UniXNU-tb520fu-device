@@ -185,6 +185,8 @@ extern "C" IOReturn native_legacy_parent_set_power_state(void *,unsigned long,IO
 extern "C" IOReturn native_legacy_parent_new_user_client(void *,task_t,void *,UInt32,IOUserClient **);
 extern "C" bool native_legacy_parent_refresh_attributes(void *,uint64_t *,bool);
 extern "C" void native_legacy_parent_complete_current_swap(void *);
+extern "C" void lapis_backlight_register(IOService *);
+extern "C" void lapis_backlight_submit(uint64_t);
 extern "C" void native_legacy_parent_display_dimensions(void *,uint32_t *,uint32_t *);
 extern "C" int native_legacy_parent_apply_state_request(void *,OriginalLegacyStateRequest *,bool);
 extern "C" void native_legacy_parent_create_default_surface(void *);
@@ -352,10 +354,16 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
     }
     void create_default_fb_surface() override { native_legacy_parent_create_default_surface(this); }
     IOReturn swap_submit(IOMFBSwapRec *record,IOUserClient *client,uint32_t *result) override {
+        uint64_t nits=0;
+        if(primary && record) {
+            auto bytes=reinterpret_cast<const uint8_t *>(record);
+            if(bytes[kSwapBrightnessFlag]&1)memcpy(&nits,bytes+kSwapBrightnessNits,sizeof(nits));
+        }
         uint32_t reqState=0, pwrState=0;
         memcpy(&reqState, reinterpret_cast<const unsigned char *>(this)+0x21cc, 4);
         memcpy(&pwrState, reinterpret_cast<const unsigned char *>(this)+0x21d0, 4);
         IOReturn st = native_legacy_parent_swap_submit(this,record,client,result);
+        if(st==kIOReturnSuccess && nits)lapis_backlight_submit(nits);
         native_legacy_swap_submit_observed(st, reqState, pwrState);
         return st;
     }
@@ -370,6 +378,12 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
     }
 '''
     source = source.replace(leaf_anchor, forwarders + leaf_anchor, 1)
+
+    # UniXNU-tb710fu@4c507c1 publishes internal display ranges before matching.
+    register = '        IOService::registerService(options);native_legacy_registration_observed(this);'
+    if source.count(register) != 1:
+        raise SystemExit('NativeLegacyDisplay brightness registration anchor changed')
+    source = source.replace(register, '        if(primary)lapis_backlight_register(this);\n' + register)
 
     # Declare one-shot mode observation hook and instrument the macOS IOMFB mode calls +
     # publish sRGB default, PreferredTimingElements, initial setDigitalOutMode(100,1000),
@@ -790,6 +804,7 @@ def main():
     for src, rec, extra in (
         (traits_h.with_suffix('.c'), c_rec, []),
         (device / 'package/GopDisplayStart.cpp', cpp_rec, ['-include', str(osx)]),
+        (device / 'package/Tb520fuBacklight/Backlight.cpp', cpp_rec, ['-include', str(osx)]),
         (device / 'package/GopDisplaySupport.cpp', cpp_rec, ['-include', str(osx)]),
     ):
         obj = out_dir / (src.stem + '.o')

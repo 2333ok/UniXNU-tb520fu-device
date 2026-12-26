@@ -24,7 +24,7 @@
 | 1 | `payload.img` & `boot.img`（v4 `uefi-chunks`） | `[x]` | 主机验证通过（不含 Data seed）：`boot.img` `41,811,968 B`（~39.9 MiB，SHA-256 `670dd953...`），内嵌 `SILICIUM_UEFI.fd` + `live.dtb` + `kernel.macho` + `StaticTrustCache`，待实机 `fastboot boot` 首启测试 |
 | 1 | UFS / APFS 根挂载与进入桌面（GOP） | `[ ]` | 待接入 `SourceStorage` / `ShengUfs`、`GopFramebuffer`，并解决 macOS `hdiutil` Data seed 构建 |
 | 2 | GPU 加速（Adreno 750 + NativeMetal V2） | `[ ]` | 直接使用上游 `Adreno740` + `NativeMetal`（不复用旧仓库 32 个魔改补丁） |
-| 3 | 背光控制（双 KTZ8866） | `[ ]` | `QUP1_SE6`/`SE7` `0x11`；需独立实现，不与音频耦合 |
+| 4.2 | 背光亮度（双 KTZ8866） | `[x]` | macOS 原生滑块实测通过。SE6 和 SE7 共用锁，仅修改两颗 `0x11` 的亮度寄存器，保留固件供电与偏压配置。 |
 | 3 | 触控与实体键（NT36532 / SPMI） | `[ ]` | 适配天马/BOE 固件与 `1840×2944` 右旋映射 |
 | 3 | 磁吸键盘与触控板（Pogo UART） | `[ ]` | `QUP2_SE2` (`0x888000`)；待核对 `GPIO 119` 与 `haptic_hv_l@5B` 的复用情况 |
 | 3 | 音量与音频（6× AW882xx + HAL） | `[ ]` | 双总线 6 功放 + 持久化 CoreAudio HAL（保护 `GPIO 72/73` 面板偏置） |
