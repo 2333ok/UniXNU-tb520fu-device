@@ -268,6 +268,27 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
     for unit in ('Tb520fuWifiNet.cpp', 'Apple80211.cpp'):
         sources.append((device / 'package/Tb520fuWifi' / unit, base_flags, cpp_rec))
     sources.append((device / 'package/Tb520fuWifi/Wifi.cpp', base_flags, cpp_rec))
+    # Owner firmware stays in the local kernel build. No additional Data paths.
+    bt = device / 'package/Tb520fuBluetooth'
+    firmware = Path(os.environ.get('TB520FU_BT_FW',
+                    device.parents[1] / 'inputs/tb520fu/firmware/vendor/bt_firmware/image'))
+    # SteamOS-ARM-Port-TB520FU external-and-mods/tb520fu/firmware-manifest.json
+    with (out_dir / 'LapisBtFirmware.h').open('w', encoding='ascii') as header:
+        for symbol, name, digest in (
+            ('lapisPatch', 'hmtbtfw20.tlv', 'b4e7f61e7dd090e56811860a7781ff3b0ce8e87cc0480feaab34bf4f614308c5'),
+            ('lapisNvm', 'hmtnv20_Lapis.bin', 'a004babc6c9cc23c4a23e596d1d20f2e982aee0415275c8f710f1a3ca2c66a78'),
+        ):
+            blob = (firmware / name).read_bytes()
+            if hashlib.sha256(blob).hexdigest() != digest:
+                raise SystemExit(f'Unexpected lapis Bluetooth firmware: {name}')
+            print(f'static const uint8_t {symbol}[] = {{', file=header)
+            for pos in range(0, len(blob), 32):
+                print(','.join(map(str, blob[pos:pos+32])) + ',', file=header)
+            print('};', file=header)
+    for unit in ('Clock', 'Geni', 'Hci', 'Power', 'Qca'):
+        sources.append((bt / f'Tb520fuBluetooth{unit}.c', base_flags, bsd_rec))
+    sources.append((bt / 'Tb520fuBtTty.c', base_flags, bsd_rec))
+    sources.append((bt / 'Tb520fuBluetooth.cpp', base_flags, cpp_rec))
     audio = device / 'package/Tb520fuAudio'
     includes += [audio, device / 'package/Tb520fuA750']
     for name in ('QcomSmem.c', 'QcomSmp2p.c', 'QcomGlink.c', 'QcomQmp.c', 'QcomMdt.c',
