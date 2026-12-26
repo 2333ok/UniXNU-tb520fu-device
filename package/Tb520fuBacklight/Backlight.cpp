@@ -135,6 +135,11 @@ extern "C" void lapis_backlight_submit(uint64_t bits)
         thread_call_enter(call);
 }
 
+extern "C" int lapis_backlight_is_off(void)
+{
+    return __atomic_load_n(&suspended, __ATOMIC_ACQUIRE) ? 1 : 0;
+}
+
 // Sleep changes only the paired DACs under the existing SE6/SE7 lock.
 extern "C" void lapis_backlight_standby(bool sleep)
 {

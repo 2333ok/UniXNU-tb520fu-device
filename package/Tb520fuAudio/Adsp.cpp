@@ -738,6 +738,14 @@ extern "C" void tb710fu_adsp_report(void) {
     if (found) printf("TB710FU ADSP: adsp_apps queued=%u sent=%u rx_done=%u\n", queued, sent, done);
 }
 
+extern "C" int tb710fu_adsp_is_ready(void) {
+    return native_tb710fu_adsp_stats[0] >= StGlink ? 1 : 0;
+}
+
+extern "C" int tb710fu_adsp_has_fatal(void) {
+    return native_tb710fu_adsp_stats[0] < 0 ? 1 : 0;
+}
+
 extern "C" void tb710fu_adsp_probe(void) {
     if (gClientLock) return;
     unsigned mode = 0;

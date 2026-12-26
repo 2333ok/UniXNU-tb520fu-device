@@ -50,6 +50,7 @@ archives = [
   "device:scripts/build-tb520fu-gop-display.py",
   "device:scripts/build-tb520fu-a750.py",
   "device:scripts/build-tb520fu-iris.py",
+  "device:scripts/build-tb520fu-sensors.py",
   "build-libpthread-kernel.py",
 ]
 

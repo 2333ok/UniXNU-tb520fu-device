@@ -44,6 +44,7 @@ extern "C" void tb520fu_pogo_start(void);
 extern "C" void tb520fu_wifi_start(void);
 extern "C" void tb520fu_bluetooth_probe(void);
 extern "C" void tb520fu_iris33_start(void) __attribute__((weak_import));
+extern "C" void tb520fu_sensors_start(void) __attribute__((weak_import));
 extern "C" void tb710fu_a750_prepare_firmware(void);
 extern "C" void native_tb520fu_gop_display_start(void);
 #if defined(XNU_TB520FU_CDC) && XNU_TB520FU_CDC
@@ -387,16 +388,17 @@ extern "C" void native_tb520fu_services_start(void)
     tb520fu_pogo_start();
     tb520fu_wifi_start(); // Finish TCS1 rail votes before starting ADSP.
     tb520fu_bluetooth_probe();
-    // Register both clients before the DSP sends its one-shot GLINK OPENs.
+    // Register ADSP GLINK clients before the DSP sends its one-shot GLINK OPENs.
     uint32_t battery = 0, adsp = 0;
     PE_parse_boot_argn("battery", &battery, sizeof battery);
     PE_parse_boot_argn("adsp", &adsp, sizeof adsp);
-    if (battery && adsp == 2) {
+    if (adsp >= 2) {
         tb710fu_adsp_probe();
-        tb520fu_battery_start();
+        if (battery) tb520fu_battery_start();
+        if (tb520fu_sensors_start) tb520fu_sensors_start();
     }
     tb520fu_audio_start();
-    if (battery && adsp == 2) lapis_adsp_run(); // Also poll when audio is disabled.
+    if (adsp >= 2) lapis_adsp_run(); // Also poll when audio is disabled.
 
     tb520fu_ethernet_probe();
     if (tb520fu_iris33_start) tb520fu_iris33_start();
