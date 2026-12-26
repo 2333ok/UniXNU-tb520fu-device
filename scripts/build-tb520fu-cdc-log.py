@@ -15,6 +15,7 @@ SOURCES = (
     'CdcAcmProtocol.c',
     'CdcTransportGuard.c',
     'CdcDwc3.c',
+    'CdcSsh.c',
     'CdcXnu.c',
 )
 
@@ -77,14 +78,16 @@ def main() -> int:
 
     records = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837'
     record = json.loads((records / 'osfmk/DEVELOPMENT/startup.o.json').read_text().strip().rstrip(','))
+    bsd_record = json.loads((records / 'bsd/DEVELOPMENT/bsd_init.o.json').read_text().strip().rstrip(','))
     includes = [pkg, tree / 'build/storage-abi/include']
 
     objects = []
     for name in SOURCES:
         src = pkg / name
         obj = out / (src.stem + '.o')
-        cmd = compile_command(record, src, obj, includes)
-        res = subprocess.run(cmd, cwd=record['directory'], text=True,
+        rec = bsd_record if name == "CdcSsh.c" else record
+        cmd = compile_command(rec, src, obj, includes)
+        res = subprocess.run(cmd, cwd=rec['directory'], text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         (out / f'{src.stem}.log').write_text(res.stdout)
         if res.returncode:

@@ -76,8 +76,10 @@ static unsigned gAttempted;
 static unsigned gSmmuSettled;
 static unsigned gSleepChannel;
 static IOLock *gCdcTcsLock;
-static char gRxLine[192];
-static char gRxArg[160];
+extern void tb520fu_ssh_request(const char *arg);
+extern void tb520fu_ssh_close(void);
+static char gRxLine[2064];
+static char gRxArg[2050];
 static unsigned gRxLen;
 /* Pending verb: 1=edl, 2=reboot, 3=bootloader, 4=recovery, 5=ps,
  * 6=help, 7=ls, 8=cat, 9=stat, 10=ioreg, 11=disp, 12=frame, 13=gpu,
@@ -677,7 +679,7 @@ static unsigned cdc_verb(const char *verb)
         NULL, "edl", "reboot", "bootloader", "recovery", "ps",
         "help", "ls", "cat", "stat", "ioreg", "disp", "frame", "gpu",
         "bl", "input", "wifi", "type", "cpu", "tail", "power", "cores",
-        "threads", "iris"
+        "threads", "iris", "ssh"
     };
     for (unsigned id = 1u; id < sizeof(names) / sizeof(names[0]); ++id) {
         const char *name = names[id];
@@ -883,6 +885,7 @@ static void cdc_shell_help(void)
     cdc_log("  help        this text\n");
     cdc_log("  disp        GopDisplay clients/swaps/transfers/retires\n");
     cdc_log("  gpu         A750 GPU bringup & submission status\n");
+    cdc_log("  ssh         dev USB SSH transport (loopback only)\n");
     cdc_log("  cores       SMP core bringup, timer, IPI, idle stats\n");
     cdc_log("  reboot      PSCI SYSTEM_RESET\n");
     cdc_log("  bootloader  reboot into fastboot\n");
@@ -915,6 +918,9 @@ static void cdc_exec_pending_cmd(void)
     } else if (cmd == 13u) {
         cdc_log("TB520FU CDC: cmd=gpu\n");
         tb710fu_a750_report();
+        return;
+    } else if (cmd == 24u) {
+        tb520fu_ssh_request(gRxArg);
         return;
     } else if (cmd == 21u) {
         cdc_log("TB520FU CDC: cmd=cores\n");
@@ -1751,6 +1757,7 @@ static void cdc_worker(void *argument, wait_result_t wait_result)
                 break;
             }
             if (gCdc.controller.configured) recovery_attempts = 0;
+            if (!gCdc.controller.configured || !gCdc.controller.dtr) tb520fu_ssh_close();
             if (gPendingCmd) cdc_exec_pending_cmd();
             ++rounds;
             if (!gCdc.controller.configured && beats < 6u) {
@@ -1837,6 +1844,7 @@ static void cdc_worker(void *argument, wait_result_t wait_result)
                 cdc_checkpoint("cdcwake");
             }
         }
+        tb520fu_ssh_close();
         cdc_checkpoint("cdcstop");
         IOLog("TB710FU CDC: worker stopped: %s yield=%u dctl=%08x dsts=%08x count=%08x last=%08x\n",
               gCdc.controller.failure ? gCdc.controller.failure : "stopped",
