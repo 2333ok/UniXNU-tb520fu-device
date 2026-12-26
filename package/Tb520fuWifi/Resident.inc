@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Included in namespace boot. Only the Wi-Fi worker owns the live rings.
+void releaseBlob(uint8_t *&blob, unsigned size)
+{
+    if (blob) tb710fu_a750_addon_free(blob, size);
+    blob = nullptr;
+}
+
+void releaseImages()
+{
+    releaseBlob(firmware, imageBytes);
+    releaseBlob(service.m3, m3Bytes);
+}
+
+void releaseBoard()
+{
+    releaseBlob(service.board, boardBytes);
+    releaseBlob(service.regdb, regdbBytes);
+}
+
+uint64_t nowMs()
+{
+    uint64_t ns;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000;
+}
+
+// Single writer. CDC must never block the worker or follow live DMA pointers.
+uint32_t generation;
+char statusLine[512];
+
+void snapshot(int rc, uint64_t now)
+{
+    const auto &s = service;
+    const auto &p = s.link;
+    char line[sizeof statusLine] = {};
+    snprintf(line, sizeof line,
+        "TB520FU WiFi: resident ms=%llu rc=%d step=%u ee=%u state=%u msi=%x/%u fsr=%x "
+        "ch=%u/%u posted=%u events=%u ack=%u tx=%u/%u rx=%u drop=%u code=%x "
+        "\nTB520FU WiFi: hello=%u services=%u peer=%x/%x resume=%u pending=%x txn=%u qmi=%u/%u ind=%u ignored=%u "
+        "result=%x/%x regions=%u used=%x chip=%x board=%x version=%x",
+        (unsigned long long)now, rc, unsigned(s.step), mhi.ee, mhi.state, seen, messages, fsr,
+        p.started[0], p.started[1], ipcrOutstanding(p.in), s.events, s.ctx.acks,
+        p.sent, p.txDone, p.received, p.dropped, p.lastCode, s.router.hello_sent,
+        s.router.remote_count, s.node, s.port, s.router.resumes_sent, s.pending, s.transaction,
+        s.requests, s.replies, s.indications, s.ignored, s.resultCode, s.errorCode,
+        s.count, s.pool.next, s.chip, s.boardId, s.version);
+    __atomic_add_fetch(&generation, 1, __ATOMIC_SEQ_CST);
+    for (unsigned i = 0; i < sizeof line; ++i) __atomic_store_n(statusLine+i, line[i], __ATOMIC_RELAXED);
+    __atomic_add_fetch(&generation, 1, __ATOMIC_SEQ_CST);
+}
+
+bool report()
+{
+    char line[sizeof statusLine];
+    for (unsigned tries = 0; tries < 3; ++tries) {
+        const unsigned seq = __atomic_load_n(&generation, __ATOMIC_ACQUIRE);
+        if (!seq) return false;
+        if (seq & 1) continue;
+        for (unsigned i = 0; i < sizeof line; ++i) line[i] = __atomic_load_n(statusLine+i, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (seq != __atomic_load_n(&generation, __ATOMIC_RELAXED)) continue;
+        // CDC truncates a single printf at 255 bytes.
+        unsigned split = 0;
+        while (split < sizeof line - 1 && line[split] && line[split] != '\n') ++split;
+        if (line[split] == '\n') {
+            line[split] = 0;
+            printf("%s\n", line);
+            printf("%s\n", line + split + 1);
+        } else printf("%s\n", line);
+        return true;
+    }
+    return false;
+}
+
+int serve()
+{
+    releaseImages();
+    service.subsystem = cfg(0x2c); // Type 0 PCI subsystem vendor and device.
+    IOLog("TB520FU WiFi: subsystem=%08x bdf=d4f92e9f\n", service.subsystem);
+    int rc = service.start(mhi.io, nowMs());
+    unsigned last = 0;
+    uint64_t next = 0;
+    for (;;) {
+        const uint64_t now = nowMs();
+        fsr = regRead(smmu, route.cb + 0x58);
+        if (!rc && ((fsr & faultMask) || !pollMsi())) rc = -51;
+        if (!rc) {
+            const unsigned status = readMhi(nullptr, TB520FU_WIFI_MHI_STATUS);
+            mhi.state = (status >> TB520FU_WIFI_MHI_STATE_SHIFT) & 255;
+            if ((status & TB520FU_WIFI_MHI_STATUS_SYSERR) || mhi.state == TB520FU_WIFI_MHI_STATE_SYSERR ||
+                tb520fu_wifi_mhi_ee(&mhi) == TB520FU_WIFI_EE_RDDM || mhi.ee == UINT32_MAX) rc = -52;
+        }
+        if (!rc) rc = service.poll(now);
+        if (rc || last != service.step || now >= next) {
+            if (last != Respond && service.step == Respond) {
+                IOLog("TB520FU WiFi: demand phy=%x host=1 regions=%u\n", service.phyDemand, service.count);
+                for (unsigned i = 0; i < service.count; ++i) {
+                    const auto &r = service.regions[i];
+                    IOLog("TB520FU WiFi: mem[%u] type=%x size=%x iova=%llx\n",
+                          i, r.type, r.size, (unsigned long long)r.address);
+                }
+            }
+            snapshot(rc, now);
+            next = now + 1000;
+            if (rc || last != service.step) IOLog("TB520FU WiFi: step=%u rc=%d\n", unsigned(service.step), rc);
+            if (rc) return rc;
+            if (last != Ready && service.step == Ready) releaseBoard();
+            last = service.step;
+        }
+        IOSleep(last == Ready ? 10 : 1);
+    }
+}

@@ -3,6 +3,9 @@
 // MHI sequence adapted from UniXNU-tb710fu@4c507c1 Tb710fuWifiDriver.cpp.
 namespace boot {
 using namespace LapisWifi;
+bool resident;
+Service service{};
+unsigned dmaSize;
 uint8_t *firmware;
 int addon;
 bool requested, windowActive, decoded, pinned, receiver, stopped;
@@ -141,23 +144,26 @@ IOBufferMemoryDescriptor *allocate(unsigned size, IOOptionBits cache)
 
 bool prepareDma(uint64_t &root)
 {
-    tables = allocate(32768, 0);
-    arena = allocate(bytes, kIOMapWriteCombineCache);
+    dmaSize = resident ? residentBytes : bytes;
+    const unsigned pages = 2 + (dmaSize >> 21), tableSize = (pages * 4096 + 16383) & ~16383u;
+    tables = allocate(tableSize, 0);
+    arena = allocate(dmaSize, kIOMapWriteCombineCache);
     if (!tables || !arena) return false;
     auto *words = (uint64_t *)tables->getBytesNoCopy();
     auto *data = (uint8_t *)arena->getBytesNoCopy();
     if (!words || !data) return false;
-    bzero(words, 32768);
-    if (!makeTables(words, [](unsigned i) -> uint64_t {
+    bzero(words, tableSize);
+    if (!makeTables(words, [pages](unsigned i) -> uint64_t {
         IOByteCount len = 0;
-        auto *mem = i < 6 ? tables : arena;
-        const uint64_t pa = mem->getPhysicalSegment((i < 6 ? i : i - 6) * 4096, &len, kIOMemoryMapperNone);
+        auto *mem = i < pages ? tables : arena;
+        const uint64_t pa = mem->getPhysicalSegment((i < pages ? i : i - pages) * 4096, &len, kIOMemoryMapperNone);
         return len >= 4096 ? pa : 0;
-    }, root)) return false;
-    cleanToPoc(words, 32768);
-    bzero(data, bytes);
+    }, root, dmaSize)) return false;
+    cleanToPoc(words, tableSize);
+    bzero(data, dmaSize);
     if (!tb520fu_wifi_mhi_plan_make(base + contexts, &plan) ||
         !tb520fu_wifi_mhi_contexts(data + contexts, vectors - contexts, base + contexts, 1, &plan)) return false;
+    if (resident && !service.plan(data, dmaSize, plan)) return false;
     uint64_t addresses[segments];
     for (unsigned i = 0; i < segments; ++i) addresses[i] = base + image + i * segment;
     auto *vec = (Tb520fuWifiBhieEntry *)(data + vectors);
@@ -307,9 +313,9 @@ bool publish()
     pair(TB520FU_WIFI_MHI_CTX_EV_BASE, base + contexts + plan.ev_off);
     pair(TB520FU_WIFI_MHI_CTX_CMD_BASE, base + contexts + plan.cmd_off);
     pair(TB520FU_WIFI_MHI_CTRL_BASE, base);
-    pair(TB520FU_WIFI_MHI_CTRL_LIMIT, base + bytes - 1);
+    pair(TB520FU_WIFI_MHI_CTRL_LIMIT, base + dmaSize - 1);
     pair(TB520FU_WIFI_MHI_DATA_BASE, base);
-    pair(TB520FU_WIFI_MHI_DATA_LIMIT, base + bytes - 1);
+    pair(TB520FU_WIFI_MHI_DATA_LIMIT, base + dmaSize - 1);
     for (unsigned i = 0; i < 2; ++i)
         pair(db + 8*i, (uint32_t)plan.ev_base[i] + plan.ev_bytes[i] - TB520FU_WIFI_MHI_ELEM_BYTES);
     return true;
@@ -371,6 +377,8 @@ int run()
     return -33;
 }
 
+#include "Resident.inc"
+
 void shutdown()
 {
     if (decoded) {
@@ -395,6 +403,7 @@ void shutdown()
     }
     if (smmuMap) smmuMap->release();
     if (barMap) barMap->release();
-    if (firmware) tb710fu_a750_addon_free(firmware, imageBytes);
+    releaseImages();
+    releaseBoard();
 }
 } // namespace boot

@@ -887,7 +887,7 @@ static void cdc_shell_help(void)
 {
     cdc_log("TB520FU CDC SHELL: commands\n");
     cdc_log("  help        this text\n");
-    cdc_log("  wifi       PCIe0 endpoint probe\n");
+    cdc_log("  wifi       WiFi MHI and QMI status\n");
     cdc_log("  audio      ADSP and speaker status\n");
     cdc_log("  disp        GopDisplay clients/swaps/transfers/retires\n");
     cdc_log("  gpu         A750 GPU bringup & submission status\n");

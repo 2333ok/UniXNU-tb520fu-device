@@ -8,6 +8,12 @@ int main()
     uint64_t words[3072] = {}, root = 0;
     auto page = [](unsigned i) { return 0x800000000ull + i * 16384; };
     assert(makeTables(words, page, root));
+    static uint64_t large[34 * 512];
+    assert(!makeTables(large, page, root, residentBytes + 4096));
+    assert(makeTables(large, page, root, residentBytes));
+    for (unsigned i = 0; i < 32; ++i) assert(large[704+i] == page(2+i) + 3);
+    assert(!large[736]);
+    for (unsigned i = 0; i < 16384; ++i) assert((large[1024+i] & 0xffffff000ull) == page(34+i));
     assert(root == page(0) && words[2] == page(1) + 3);
     for (unsigned i = 0; i < 1024; ++i)
         if (i >= 704 && i < 708) assert(words[i] == page(i - 702) + 3);

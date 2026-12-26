@@ -160,7 +160,7 @@ kernel_args = [
   "adsp=2",
   "audio=4",
   "battery=1",
-  "wifi=2",
+  "wifi=3",
   "gpu-stock-dvfs=1",
   "-noprogress",
 ]

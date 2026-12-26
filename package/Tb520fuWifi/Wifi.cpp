@@ -10,6 +10,7 @@
 #include "../Tb520fuA750/Tb710fuAddon.h"
 #include "WifiMhi.h"
 #include "WifiDma.h"
+#include "WifiService.h"
 
 extern "C" IOLock *lapis_apps_smmu_lock(void);
 extern "C" int tb710fu_cdc_smmu_settled(void) __attribute__((weak_import));
@@ -583,6 +584,7 @@ void worker(void *, wait_result_t)
     if (!rc) rc = tb520fu_wifi_pcie_config_window(&probe);
     if (!rc) rc = sizeBar(&probe);
     if (!rc && boot::requested) rc = boot::run();
+    if (!rc && boot::resident) rc = boot::serve();
     finish(rc);
     thread_terminate(current_thread());
 }
@@ -591,12 +593,18 @@ void worker(void *, wait_result_t)
 extern "C" void tb520fu_wifi_start(void)
 {
     unsigned mode = 0;
-    if (!PE_parse_boot_argn("wifi", &mode, sizeof mode) || (mode != 1 && mode != 2)) return;
-    boot::requested = mode == 2;
+    if (!PE_parse_boot_argn("wifi", &mode, sizeof mode) || (mode < 1 || mode > 3)) return;
+    boot::requested = mode >= 2;
+    boot::resident = mode == 3;
     if (boot::requested) {
         // Extract before the boot addon is reclaimed by the exec path.
         boot::addon = tb710fu_a750_addon_extract("Wifi/amss.bin", LapisWifi::imageBytes, &boot::firmware);
         if (boot::addon || !boot::firmware) return finish(-19);
+        auto &s = boot::service;
+        if (boot::resident &&
+            (tb710fu_a750_addon_extract("Wifi/board.elf", LapisWifi::boardBytes, &s.board) || !s.board ||
+             tb710fu_a750_addon_extract("Wifi/regdb.bin", LapisWifi::regdbBytes, &s.regdb) || !s.regdb ||
+             tb710fu_a750_addon_extract("Wifi/m3.bin", LapisWifi::m3Bytes, &s.m3) || !s.m3)) return finish(-40);
     }
     const int rc = tb520fu_wifi_pcie_power(&probe);
     if (rc) return finish(rc);
@@ -608,8 +616,9 @@ extern "C" void tb520fu_wifi_start(void)
 #if defined(XNU_TB520FU_CDC) && XNU_TB520FU_CDC
 extern "C" void tb520fu_wifi_report(void)
 {
+    const bool live = boot::report();
     if (!__atomic_load_n(&finished, __ATOMIC_ACQUIRE)) {
-        printf("TB520FU WiFi: no completed probe (wifi=1/2)\n");
+        if (!live) printf("TB520FU WiFi: no completed probe (wifi=1/2/3)\n");
         return;
     }
     printf("TB520FU WiFi: rc=%d rails=%u/7 gdsc=%x/%x votes=%x clkref=%u ltssm=%x debug=%x/%x "

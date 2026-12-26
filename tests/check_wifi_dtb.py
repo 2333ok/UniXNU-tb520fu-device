@@ -32,6 +32,9 @@ check(cells(group, 'qcom,iommu-msi-size') == [4096], 'MSI page')
 check(cells(pcie, 'perst-gpio')[1] == 94 and cells(pcie, 'wake-gpio')[1] == 96, 'PERST/WAKE')
 check(cells(pcie, 'qcom,pcie-clkreq-gpio') == [95], 'CLKREQ')
 check(cells(cnss, 'wlan-en-gpio')[1] == 16 and cells(cnss, 'qcom,wlan-rc-num') == [0], 'WLAN_EN/RC')
+qrtr = '/soc/qcom,qrtr-mhi-cnss'
+check(cells(qrtr, 'qcom,dev-id') == cells(cnss, 'supported-ids') == [0x1107], 'kiwi QRTR')
+check(cells(qrtr, 'qcom,net-id') == [1] and cells(qrtr, 'qcom,low-latency') == [], 'QRTR link')
 phy = (source / 'LapisPhy.h').read_text()
 pairs = re.findall(r'\{(0x[0-9a-f]+), (0x[0-9a-f]+)\}', phy)
 seq = [cell for a, b in pairs for cell in (int(a, 16), int(b, 16), 0)]

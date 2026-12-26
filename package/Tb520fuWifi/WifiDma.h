@@ -4,7 +4,7 @@
 #include "../Tb520fuUsbCdc/AppsSmmu.h"
 
 namespace LapisWifi {
-constexpr uint32_t sid = 0x1401, base = 0x98000000, bytes = 8u << 20;
+constexpr uint32_t sid = 0x1401, base = 0x98000000, bytes = 8u << 20, residentBytes = 64u << 20;
 constexpr uint32_t contexts = 0x4000, vectors = 0x8000, image = 0x10000;
 constexpr uint32_t imageBytes = 6090816, segment = 512u << 10;
 constexpr unsigned segments = (imageBytes + segment - 1) / segment;
@@ -110,16 +110,17 @@ bool selectRoute(const tb710fu_apps_smmu_geometry &g, Read read, Route &out, Rou
 }
 
 template<class Page>
-bool makeTables(uint64_t *words, Page page, uint64_t &root)
+bool makeTables(uint64_t *words, Page page, uint64_t &root, uint32_t size = bytes)
 {
-    // Six zeroed 4 KiB tables. L1[2] -> L2[192..195] -> 2048 Normal-NC XN leaves.
-    for (unsigned i = 0; i < 6 + bytes / 4096; ++i) {
+    if (size != bytes && size != residentBytes) return false;
+    const unsigned pages = 2 + (size >> 21); // L1, L2 and one L3 per 2 MiB
+    for (unsigned i = 0; i < pages + size / 4096; ++i) {
         const uint64_t pa = page(i);
         if (!pa || pa >= (1ull << 36) || (pa & 4095)) return false;
         if (!i) root = pa;
         else if (i == 1) words[base >> 30] = pa | 3;
-        else if (i < 6) words[512 + ((base >> 21) & 511) + i - 2] = pa | 3;
-        else words[1024 + i - 6] = pa | (3ull << 53) | (3u << 10) | (2u << 8) | (1u << 6) | 3;
+        else if (i < pages) words[512 + ((base >> 21) & 511) + i - 2] = pa | 3;
+        else words[1024 + i - pages] = pa | (3ull << 53) | (3u << 10) | (2u << 8) | (1u << 6) | 3;
     }
     return true;
 }
