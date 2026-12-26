@@ -20,6 +20,10 @@
 #include <mach/kmod.h>
 #include <pexpert/device_tree.h>
 #include <pexpert/pexpert.h>
+#include "Tb520fuIdentity.h"
+#include "Tb520fuKeyStoreExt.h"
+
+extern "C" void tb520fu_fairplay_diag_register(void);
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void tb520fu_aks_meta_init(void) __asm__("__GLOBAL__sub_I_NativeKeyStoreEvents.cpp");
@@ -71,6 +75,7 @@ public:
             const size_t n = initialLen < bankSize ? initialLen : bankSize;
             memcpy(fBuf, initialData, n);
         }
+        (void)tb520fu_identity_seed_chrp(fBuf, bankSize);
         fSize = bankSize;
         return true;
     }
@@ -170,6 +175,7 @@ void installRamNvram(IOService *resources)
         }
         if (ctrl) ctrl->release();
         if (chosen) chosen->release();
+        tb520fu_identity_seed_nvram_object(nvram);
     }
 
     if (nvramSvc) nvramSvc->release();
@@ -341,6 +347,9 @@ extern "C" void native_tb520fu_services_start(void)
         return;
     }
 
+    tb520fu_identity_init();
+    tb520fu_aks_ext_init();
+    tb520fu_fairplay_diag_register();
     installRamNvram(resources);
 
     if (IOService *aks = native_keyevents_allocate()) {
@@ -348,11 +357,14 @@ extern "C" void native_tb520fu_services_start(void)
                            !aks->start(resources) ? "start" : nullptr;
         if (step == nullptr) {
             aks->setProperty("NativeSandboxGrantProcess",
-                             "contextstored,ContextStoreAgen,linkd,securityd,trustd,airportd,"
-                             "bluetoothd,wifip2pd,audiomxd,pboard,LockScreen,gamecontrollerd,"
-                             "appstored,storeaccountd,storedownloadd,akd,accountsd,amsaccountsd,"
-                             "amsengagementd,commerce,nsurlsessiond,App Store,cloudd,fairplayd,"
-                             "installd,secd,loginwindow,WindowServer");
+                             "contextstored,ContextStoreAgen,linkd,securityd,securityd_system,"
+                             "trustd,airportd,bluetoothd,wifip2pd,audiomxd,pboard,LockScreen,"
+                             "gamecontrollerd,appstored,storeaccountd,storedownloadd,appstoreagent,"
+                             "akd,accountsd,appleaccountd,amsaccountsd,amsengagementd,commerce,"
+                             "nsurlsessiond,App Store,System Settings,cloudd,fairplayd,"
+                             "fairplaydeviceidentityd,adid,apsd,identityservicesd,applekeystored,"
+                             "coreauthd,ctkd,keybagd,cdpd,followupd,itunescloudd,familycircled,"
+                             "sharingd,installd,secd,loginwindow,WindowServer");
         }
         printf("TB520FU Services: AppleKeyStore %s\n", step ? step : "started");
     }

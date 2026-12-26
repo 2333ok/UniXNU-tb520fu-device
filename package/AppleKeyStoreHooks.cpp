@@ -14,6 +14,8 @@ volatile uint32_t tb520fu_aks_refused = 0;
 volatile uint32_t tb520fu_aks_calls = 0;
 volatile uint32_t tb520fu_aks_last_sel = 0;
 volatile int32_t tb520fu_aks_last_rc = 0;
+volatile uint32_t tb520fu_aks_unsup_calls = 0;
+volatile uint32_t tb520fu_aks_last_unsup_sel = 0;
 
 void native_keyevents_open_refused(void)
 {
@@ -28,9 +30,16 @@ bool native_aks_state_enabled(void)
 
 uint32_t native_aks_lock_state(void)
 {
-    uint32_t v = 3; /* 3 = no passcode (default for macOS bring-up) */
+    uint32_t v = 0; /* 0 = unlocked (aligned with macOS 27.3 sheng PR #144 & onepluspad) */
     (void)PE_parse_boot_argn("aks-sls", &v, sizeof(v));
     return v;
+}
+
+int native_aks_ref_key_enabled(void)
+{
+    uint32_t v = 1;
+    (void)PE_parse_boot_argn("aks-refkey", &v, sizeof(v));
+    return v != 0 ? 1 : 0;
 }
 
 /* Optional hooks declared weak_import in NativeKeyStoreEvents.cpp; provide
@@ -59,6 +68,10 @@ void native_aks_call(uint32_t selector, int32_t result)
     __atomic_fetch_add(&tb520fu_aks_calls, 1u, __ATOMIC_RELAXED);
     tb520fu_aks_last_sel = selector;
     tb520fu_aks_last_rc = result;
+    if (result == static_cast<int32_t>(0xe00002c7)) {
+        __atomic_fetch_add(&tb520fu_aks_unsup_calls, 1u, __ATOMIC_RELAXED);
+        tb520fu_aks_last_unsup_sel = selector;
+    }
 }
 
 void native_aks_opened(void)
