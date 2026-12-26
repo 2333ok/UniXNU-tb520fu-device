@@ -22,7 +22,13 @@ def check(condition, label):
 regs = cells(pcie, 'reg')
 check(regs[:12:2] == [0x1c00000, 0x1c06000, 0x60000000, 0x60000f20, 0x60001000, 0x60100000], 'windows')
 check(cells(pcie, 'ranges')[-3:] == [0x60300000, 0, 0x3d00000], 'MMIO')
-check(cells(pcie, 'iommu-map')[2::4] == [0x1400, 0x1401], 'SIDs')
+for prop, phandle in (('iommu-map', 0x51), ('msi-map', 0x5a)):
+    check(cells(pcie, prop) == [0, phandle, 0x1400, 1, 0x100, phandle, 0x1401, 1], prop)
+check(cells(pcie, 'dma-coherent') == [], 'coherent')
+group = pcie + '/pcie0_rp/cnss_pci0/cnss_pci_iommu_group0'
+check(cells(group, 'qcom,iommu-dma-addr-pool') == [0x98000000, 0x18000000], 'DMA pool')
+check(cells(group, 'qcom,iommu-geometry') == [0x98000000, 0x18010000], 'geometry')
+check(cells(group, 'qcom,iommu-msi-size') == [4096], 'MSI page')
 check(cells(pcie, 'perst-gpio')[1] == 94 and cells(pcie, 'wake-gpio')[1] == 96, 'PERST/WAKE')
 check(cells(pcie, 'qcom,pcie-clkreq-gpio') == [95], 'CLKREQ')
 check(cells(cnss, 'wlan-en-gpio')[1] == 16 and cells(cnss, 'qcom,wlan-rc-num') == [0], 'WLAN_EN/RC')

@@ -105,7 +105,7 @@ lba_bytes = 4096
 
 [payload]
 volume = "TB520FU"
-size_mib = 192
+size_mib = 208
 loader = "firmware"
 title = "UniXNU TB520FU"
 root_policies = "{tree}/build/tb520fu-source-storage/root-policies.bin"
@@ -160,7 +160,7 @@ kernel_args = [
   "adsp=2",
   "audio=4",
   "battery=1",
-  "wifi=1",
+  "wifi=2",
   "gpu-stock-dvfs=1",
   "-noprogress",
 ]

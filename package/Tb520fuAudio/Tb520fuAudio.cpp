@@ -6,6 +6,8 @@
 // Board routing lives in Amplifiers.cpp.
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+extern "C" IOLock *lapis_apps_smmu_lock(void);
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
@@ -364,7 +366,11 @@ static const char *setupAudioSmmu()
     auto wr = [va](uint32_t off, uint32_t value) {
         __asm__ volatile("str %w0, [%1]\n\tdsb sy" :: "r"(value), "r"(va + off) : "memory");
     };
-    const char *error = va ? configureAudioSmmu(rd, wr) : "APPS SMMU map has no address";
+    IOLock *lock = lapis_apps_smmu_lock();
+    if (lock) IOLockLock(lock);
+    const char *error = !lock ? "APPS SMMU lock unavailable" :
+                        va ? configureAudioSmmu(rd, wr) : "APPS SMMU map has no address";
+    if (lock) IOLockUnlock(lock);
     if (map) map->release();
     return error;
 }

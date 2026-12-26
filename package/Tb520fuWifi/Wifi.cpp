@@ -4,6 +4,15 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <kern/thread.h>
+#include <kern/task.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOLocks.h>
+#include "../Tb520fuA750/Tb710fuAddon.h"
+#include "WifiMhi.h"
+#include "WifiDma.h"
+
+extern "C" IOLock *lapis_apps_smmu_lock(void);
+extern "C" int tb710fu_cdc_smmu_settled(void) __attribute__((weak_import));
 #include <pexpert/pexpert.h>
 #include "WifiBoard.h"
 #include "LapisPhy.h"
@@ -540,8 +549,14 @@ Tb520fuWifiPcie probe;
 int result;
 bool finished;
 
+#include "Boot.inc"
+
 void finish(int rc)
 {
+    if (boot::requested) {
+        boot::shutdown();
+        if (!rc && (!boot::stopped || (boot::fsr & LapisWifi::faultMask))) rc = -35;
+    }
     // Leave the radio in reset after this diagnostic. Shared supply votes
     // remain active until reboot, without attempting to disable other clients.
     if (probe.pinsTaken) {
@@ -559,9 +574,15 @@ void finish(int rc)
 
 void worker(void *, wait_result_t)
 {
-    int rc = train(&probe);
+    int rc = 0;
+    if (boot::requested && tb710fu_cdc_smmu_settled) {
+        for (unsigned n = 0; n < 150 && !tb710fu_cdc_smmu_settled(); ++n) IOSleep(100);
+        if (!tb710fu_cdc_smmu_settled()) rc = -20;
+    }
+    if (!rc) rc = train(&probe);
     if (!rc) rc = tb520fu_wifi_pcie_config_window(&probe);
     if (!rc) rc = sizeBar(&probe);
+    if (!rc && boot::requested) rc = boot::run();
     finish(rc);
     thread_terminate(current_thread());
 }
@@ -570,7 +591,13 @@ void worker(void *, wait_result_t)
 extern "C" void tb520fu_wifi_start(void)
 {
     unsigned mode = 0;
-    if (!PE_parse_boot_argn("wifi", &mode, sizeof mode) || mode != 1) return;
+    if (!PE_parse_boot_argn("wifi", &mode, sizeof mode) || (mode != 1 && mode != 2)) return;
+    boot::requested = mode == 2;
+    if (boot::requested) {
+        // Extract before the boot addon is reclaimed by the exec path.
+        boot::addon = tb710fu_a750_addon_extract("Wifi/amss.bin", LapisWifi::imageBytes, &boot::firmware);
+        if (boot::addon || !boot::firmware) return finish(-19);
+    }
     const int rc = tb520fu_wifi_pcie_power(&probe);
     if (rc) return finish(rc);
     thread_t thread;
@@ -582,7 +609,7 @@ extern "C" void tb520fu_wifi_start(void)
 extern "C" void tb520fu_wifi_report(void)
 {
     if (!__atomic_load_n(&finished, __ATOMIC_ACQUIRE)) {
-        printf("TB520FU WiFi: no completed probe (wifi=1)\n");
+        printf("TB520FU WiFi: no completed probe (wifi=1/2)\n");
         return;
     }
     printf("TB520FU WiFi: rc=%d rails=%u/7 gdsc=%x/%x votes=%x clkref=%u ltssm=%x debug=%x/%x "
@@ -591,5 +618,24 @@ extern "C" void tb520fu_wifi_report(void)
            probe.used_clkref, probe.ltssm, probe.port_debug0, probe.port_debug1,
            probe.link_up, probe.link_control, probe.config_window, probe.endpoint_id,
            probe.bar0_mask, probe.bar0_size, (unsigned long long)probe.bar0);
+    if (boot::requested) {
+        using namespace boot;
+        printf("TB520FU WiFi: reuse=%u prior=%x/%x bank_ctl=%x bank_fsr=%x\n",
+               route.reuse, route.priorSmr, route.priorS2cr, boot::trace.sctlr, boot::trace.fsr);
+        if (result == -26) {
+            const auto &t = boot::trace;
+            printf("TB520FU WiFi: route=%u scr0=%x id=%x/%x/%x width=%u groups=%u banks=%u "
+                   "index=%u smr=%x used=%u gr1=%u(%x/%x) busy=%u(%x) fault=%u(%x)\n",
+                   t.reason, geometry.scr0, geometry.id0, geometry.id1, geometry.id2,
+                   geometry.address_bits, geometry.groups, geometry.banks, t.index, t.smr,
+                   t.used, t.configured, t.cbar, t.cba2r, t.enabled, t.sctlr, t.faulted, t.fsr);
+        }
+        printf("TB520FU WiFi: addon=%d BAR=%u MHI=%x/%x/%x/%x phase=%u failed=%u err=%u "
+               "ee=%u state=%u status=%x bhierr=%x SMR=%u CB=%u pinned=%u FSR=%x FAR=%x "
+               "MSI=%x polls=%u stopped=%u\n",
+               addon, decoded, layout, mhi.reglen, mhi.bhi, mhi.bhie, mhi.phase, mhi.failed_phase,
+               mhi.error, mhi.ee, mhi.state, mhi.last_status, mhi.errcode, route.group, route.bank,
+               pinned, fsr, far, seen, messages, stopped);
+    }
 }
 #endif

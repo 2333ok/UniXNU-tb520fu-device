@@ -36,3 +36,10 @@ extern "C" uint32_t tb710fu_rpmh_irq_update(uintptr_t address, uint32_t mask, ui
     IOLockUnlock(lock);
     return before;
 }
+
+// Serialize APPS SMMU slot selection and publication after USB has settled.
+extern "C" IOLock *lapis_apps_smmu_lock(void)
+{
+    static IOLock *lock = nullptr;
+    return sharedLock(&lock);
+}

@@ -231,6 +231,7 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
         (device / 'package/BootWatchdogPolicy.c', base_flags, bsd_rec),
     ]
     sources.append((device / 'package/Tb520fuPower/Tb520fuBattery.cpp', base_flags, cpp_rec))
+    sources.append((device / 'package/Tb520fuWifi/WifiMhi.c', base_flags, bsd_rec))
     sources.append((device / 'package/Tb520fuWifi/Wifi.cpp', base_flags, cpp_rec))
     audio = device / 'package/Tb520fuAudio'
     includes += [audio, device / 'package/Tb520fuA750']
