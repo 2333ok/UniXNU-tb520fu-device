@@ -91,6 +91,7 @@ struct Station {
             ap.ssid_len=entry->ssidLength;
             __builtin_memcpy(ap.ssid,entry->ssidRaw,32);
             __builtin_memcpy(ap.bssid,entry->bssid,6);
+            ap.observe(m.frame,m.bytes,entry->beacons+entry->probes==1);
             // Retain complete beacon IEs only. Never publish a partial TLV.
             unsigned pos=36;
             while (pos+2<=m.bytes) {

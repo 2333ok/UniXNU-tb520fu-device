@@ -40,6 +40,14 @@ int main(){
  assert(lapis_menu_init());
  Bss b{};
  b.ssid_len=3; memcpy(b.ssid,"abc",3); b.bssid[0]=2; b.freq_mhz=5180; b.signal_dbm=-57;
+ uint8_t frame[41]={0x80};
+ memcpy(frame+16,b.bssid,6);
+ frame[37]=3;memcpy(frame+38,b.ssid,3);
+ b.observe(frame,sizeof frame,true);
+ assert(!b.from_probe && b.beacon.length==sizeof frame);
+ frame[0]=0x50;
+ b.observe(frame,sizeof frame,false);
+ assert(b.from_probe && b.beacon.frame[0]==0x80);
  results(&b,1,&b.freq_mhz,1,"CN");
  Profile p{};
  assert(next(false,false,p,5000)==None && events[kEvScanDone]==1);
@@ -48,6 +56,7 @@ int main(){
  scan_result out{};
  rq.req_len=sizeof out;
  assert(!lapis_user_request(getCmd,&rq,&out,sizeof out));
+ assert(out.flags==1);
  assert(out.ch.channel==36 && out.ssid_length==3 && out.rssi==-57 && out.timestamp>0);
  assert(lapis_user_request(getCmd,&rq,&out,sizeof out)==EIO);
  rq.req_type=kAssociate;
@@ -62,6 +71,24 @@ int main(){
  remember(p); finish(true,b.bssid,0);
  rq.req_type=kCurrentNetwork;rq.req_len=sizeof out;
  assert(!lapis_user_request(getCmd,&rq,&out,sizeof out) && out.ssid_length==3);
+ Beacon info{};
+ rq.req_type=kBeaconInfo;rq.req_len=sizeof info;
+ assert(!lapis_user_request(getCmd,&rq,&info,sizeof info));
+ assert(info.length==41 && info.frame[0]==0x80 && !memcmp(info.frame+38,"abc",3));
+ assert(info.frame[41]==0);
+ // CoreWLAN reads the length at offset zero and the first IE at 4 + 36.
+ auto *wire=reinterpret_cast<const uint8_t *>(&info);
+ assert(wire[0]==41 && wire[4]==0x80 && wire[40]==0 && wire[41]==3 && !memcmp(wire+42,"abc",3));
+ rq.req_len=sizeof info-1;
+ assert(lapis_user_request(getCmd,&rq,&info,sizeof info)==EINVAL);
+ // Empty broadcast SSID must stay empty even if a later directed probe names it.
+ frame[0]=0x80;frame[37]=0;
+ b.observe(frame,38,true);
+ frame[0]=0x50;frame[37]=3;
+ b.observe(frame,sizeof frame,false);
+ assert(b.beacon.length==38 && b.beacon.frame[37]==0);
+ b.observe(frame,sizeof frame,true);
+ assert(!b.beacon.length);
  rq.req_type=kScanReq;
  unsigned scan[32]={};rq.req_len=sizeof scan;
  assert(!lapis_user_request(setCmd,&rq,scan,sizeof scan));
@@ -73,6 +100,8 @@ int main(){
  results(&b,1,&b.freq_mhz,1,"CN");
  assert(next(false,false,p,13000)==Join);
  finish(true,b.bssid,0);
+ rq.req_type=kBeaconInfo;rq.req_len=sizeof info;
+ assert(lapis_user_request(getCmd,&rq,&info,sizeof info)==ENOENT);
  rq.req_type=kDisassociate;rq.req_len=0;
  assert(!lapis_user_request(setCmd,&rq,nullptr,0));
  assert(next(true,true,p,14000)==Leave);

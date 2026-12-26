@@ -33,7 +33,7 @@ enum {
   kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kAssociate = 20, kAssociateResult = 21,
   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
   kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kRssiBounds = 106, kChannelsInfo = 207, kHwSupportedChannels = 254,
-  kAbortScan = 382, kBeaconScanCache = 390,
+  kBeaconInfo = 346, kAbortScan = 382, kBeaconScanCache = 390,
 };
 // The scan request's type field (offset 0x34): 3 asks for the results already held; the framework reads them at once, without waiting
 // for the scan-done event.
@@ -164,6 +164,7 @@ void fill_result(scan_result &r, const Bss &b, uint32_t requestBytes) {
   r.beacon_interval = b.beacon_int; r.capability = b.caps; memcpy(r.bssid, b.bssid, 6); r.ssid_length = b.ssid_len; memcpy(r.ssid, b.ssid, 32);
   uint64_t now_ns = 0; absolutetime_to_nanoseconds(mach_continuous_time(), &now_ns);
   const uint64_t age_ns = static_cast<uint64_t>(b.age_ms) * 1000000ULL;
+  r.flags = b.from_probe ? 1 : 0; // SCAN_RESULT_FROM_PROBE_RSP
   r.age_ms = b.age_ms;
   r.timestamp = now_ns > age_ns ? now_ns - age_ns : 0;
   const uint32_t room = requestBytes > 0x8cu ? (requestBytes - 0x8cu < sizeof r.elements ? requestBytes - 0x8cu : static_cast<uint32_t>(sizeof r.elements)) : 0u;
@@ -367,6 +368,15 @@ static int get(apple80211req &rq)
     out.chans.count=n;
     return copy_out(rq,&out.chans,sizeof out.chans);
   }
+  case kBeaconInfo: {
+    if (rq.req_len!=sizeof(Beacon)) return EINVAL;
+    {
+        Guard guard;
+        if (!online || !current.beacon.length || memcmp(current.bssid,status.bssid,6)) return ENOENT;
+        memcpy(out.raw,&current.beacon,4+current.beacon.length);
+    }
+    return copy_out(rq,out.raw,sizeof(Beacon));
+  }
   case kCurrentNetwork: case kScanResult: case kBeaconScanCache: {
     {
         Guard guard;
@@ -503,6 +513,7 @@ void finish(bool ok,const uint8_t *bssid,unsigned error)
         event.has_result=1;
         memcpy(event.attempts[0],bssid,6);
         if (ok) {
+            memset(&current,0,sizeof current);
             for (unsigned i=0;i<count;i++) if (!memcmp(cache[i].bssid,bssid,6)) {
                 current=cache[i];
                 break;
