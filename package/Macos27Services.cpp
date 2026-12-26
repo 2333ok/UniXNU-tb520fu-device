@@ -28,6 +28,7 @@ extern "C" IOService *native_keyevents_allocate(void);
 extern "C" IOService *native_aes_allocate(void);
 extern "C" void tb520fu_ethernet_probe(void);
 extern "C" void tb520fu_touch_start(void);
+extern "C" void lapis_cpu_start(void);
 extern "C" void tb520fu_keys_start(void);
 extern "C" void tb520fu_audio_meta_init(void) __asm__("__GLOBAL__sub_I_Tb520fuAudioService.cpp");
 extern "C" void tb520fu_audio_start(void);
@@ -368,6 +369,7 @@ extern "C" void native_tb520fu_services_start(void)
     tb710fu_a750_prepare_firmware();
     tb520fu_touch_start();
     tb520fu_keys_start();
+    lapis_cpu_start();
     tb520fu_pogo_start();
     tb520fu_wifi_start(); // Finish TCS1 rail votes before starting ADSP.
     // Register both clients before the DSP sends its one-shot GLINK OPENs.

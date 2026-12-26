@@ -854,6 +854,7 @@ static int cdc_set_reboot_mode_sdam(uint8_t mode, const char *label)
     return w1;
 }
 
+extern void lapis_cpu_report(void);
 static void cdc_report_cores(void)
 {
     cdc_log("TB520FU SMP: req=%u run=%u edge=%u tmr=%llu ipi=%llu/%llu drains=%llu(max=%u)\n",
@@ -940,6 +941,7 @@ static void cdc_exec_pending_cmd(void)
     } else if (cmd == 21u) {
         cdc_log("TB520FU CDC: cmd=cores\n");
         cdc_report_cores();
+        lapis_cpu_report();
         return;
     } else {
         return;

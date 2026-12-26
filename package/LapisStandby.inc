@@ -33,10 +33,12 @@ static IOReturn powerNotice(void *,void *,natural_t message,IOService *,void *,v
         IOLog("lapis standby: sleeping entries=%u\n",armcpu_sleep_stats.entries);
         lapis_wifi_standby(true);
         lapis_backlight_standby(true);
+        lapis_cpu_standby(true);
     } else if (message==kIOMessageSystemWillPowerOn && root) {
         root->claimSystemWakeEvent(root,1u,__atomic_load_n(&byPower,__ATOMIC_ACQUIRE)
                                    ?"Lapis PowerButton":"Lapis standby");
     } else if (message==kIOMessageSystemWillNotSleep || message==kIOMessageSystemHasPoweredOn) {
+        lapis_cpu_standby(false);
         lapis_backlight_standby(false);
         lapis_wifi_standby(false);
         const auto &st=armcpu_sleep_stats;

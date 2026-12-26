@@ -16,6 +16,7 @@
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *);
 extern "C" volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 extern "C" unsigned lapis_wake_ready;
+extern "C" void lapis_cpu_standby(bool);
 extern "C" void lapis_wifi_standby(bool);
 extern "C" void lapis_backlight_standby(bool);
 namespace {

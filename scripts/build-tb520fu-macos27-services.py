@@ -249,6 +249,7 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
     base_flags = ['-include', str(osx)]
     sources = [
         (device / 'package/Tb520fuKeys.cpp', base_flags, cpp_rec),
+        (device / 'package/Tb520fuPower/CpuFreq.cpp', base_flags, cpp_rec),
         (device / 'package/Tb520fuPogo/Pogo.cpp', base_flags, cpp_rec),
         (device / 'package/Tb520fuTouch/TouchProtocol.c', base_flags, bsd_rec),
         (device / 'package/Tb520fuTouch/Touch.cpp', base_flags + [
