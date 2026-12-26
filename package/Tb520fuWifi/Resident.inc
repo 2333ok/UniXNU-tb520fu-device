@@ -29,7 +29,7 @@ uint64_t nowMs()
 
 // Single writer. CDC must never block the worker or follow live DMA pointers.
 uint32_t generation;
-char statusLine[768];
+char statusLine[1280];
 
 void snapshot(int rc, uint64_t now)
 {
@@ -55,6 +55,20 @@ void snapshot(int rc, uint64_t now)
         radio.started, radio.visited, radio.lastScan, radio.reason, radio.results.frames,
         radio.results.count, radio.results.bad, radio.htt.version, radio.htt.sent,
         radio.htt.ptr ? radio.htt.ptr[1] : 0, radio.htt.management);
+    if (stationMode) {
+        const auto &t=station.sta;
+        const auto &d=station.dp.st;
+        const auto n=__builtin_strlen(line);
+        snprintf(line+n,sizeof line-n,"\nTB520FU WiFi: sta=%d err=%d/%d fault=%d aps=%u filters=%u auth=%u assoc=%u ack=%u peer=%u/%u rx=%u/%u/%u bad=%u/%u/%u accept=%u/%u tx=%u/%u",
+            t.step,t.error,t.failedStep,station.fault,station.list.count,station.filters,t.authStatus,t.assocStatus,
+            t.txAcked,t.peerId,station.rx.peerEvents,d.rxEntries,d.rxFrames,d.rxEapol,d.rxNotDone,d.rxBadCookie,
+            d.rxErrors,station.received,station.rejected,d.txFrames,d.txCompletions);
+        auto used=__builtin_strlen(line);
+        snprintf(line+used,sizeof line-used,"\nTB520FU WiFi: keys=%u/%u link=%u en0=%u/%u ack=%u/%u release=%u/%u bad=%u inputErrors=%u disconnect=%u/%u",
+                 unsigned(station.keys.phase),station.keys.reason,station.link,station.delivered,station.skipped,
+                 d.txAcked,d.txNotAcked,d.txFwReleased,d.txOtherRelease,d.txBadCookie,
+                 station.inputErrors,t.disconnect,t.disconnectReason);
+    }
     __atomic_add_fetch(&generation, 1, __ATOMIC_SEQ_CST);
     for (unsigned i = 0; i < sizeof line; ++i) __atomic_store_n(statusLine+i, line[i], __ATOMIC_RELAXED);
     __atomic_add_fetch(&generation, 1, __ATOMIC_SEQ_CST);
@@ -118,6 +132,7 @@ int serve()
             next = now + 1000;
             if (rc || last != service.step) IOLog("TB520FU WiFi: step=%u rc=%d\n", unsigned(service.step), rc);
             if (rc) {
+                if (stationMode) station.stopPort(6);
                 __atomic_store_n(&scanState, 0, __ATOMIC_RELEASE);
                 if (radio.programmed && rc != -51 && rc != -52 && !ceFault) ceStop(radio.ce, radio.io);
                 return rc;
@@ -125,6 +140,6 @@ int serve()
             if (last < Ready && service.step >= Ready) releaseBoard();
             last = service.step;
         }
-        IOSleep(last == Ready || radio.phase == Complete ? 10 : 1);
+        IOSleep(last == Ready || (radio.phase == Complete && !station.active) ? 10 : 1);
     }
 }

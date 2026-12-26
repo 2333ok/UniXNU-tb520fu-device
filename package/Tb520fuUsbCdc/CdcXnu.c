@@ -720,7 +720,7 @@ static void cdc_dispatch_line(void)
     if (cmd == 0u) {
         /* A typo used to look like a dead console: answer it instead of dropping
          * the line, and never let an unknown verb reach the reset path. */
-        cdc_log("TB710FU SHELL: unknown \"%s\" (try help)\n", gRxLine);
+        cdc_log("TB710FU SHELL: unknown command (try help)\n");
         return;
     }
     gPendingCmd = cmd;
@@ -927,6 +927,8 @@ static void cdc_exec_pending_cmd(void)
         return;
     } else if (cmd == 16u) {
         tb520fu_wifi_report(gRxArg);
+        for (unsigned i = 0; i < sizeof gRxArg; ++i) ((volatile char *)gRxArg)[i] = 0;
+        for (unsigned i = 0; i < sizeof gRxLine; ++i) ((volatile char *)gRxLine)[i] = 0;
         return;
     } else if (cmd == 25u) {
         tb710fu_adsp_report();

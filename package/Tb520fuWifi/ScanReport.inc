@@ -3,6 +3,28 @@
 // neither side waits on the other or holds a lock while printing.
 Radio radio{};
 bool ceFault;
+bool stationMode;
+lapissta::Station station{};
+
+bool validDp(uint32_t a)
+{
+    return !(a & 3) && ((a >= 0xa34000 && a < 0xa3c000) || (a >= 0xa44000 && a < 0xa48000));
+}
+uint32_t readDp(void *, uint32_t a)
+{
+    if (ceFault || !validDp(a)) { ceFault = true; return UINT32_MAX; }
+    const auto value = chipRead(bar,a);
+    if (value == UINT32_MAX) ceFault = true;
+    return value;
+}
+void writeDp(void *, uint32_t a, uint32_t v)
+{
+    if (ceFault || !validDp(a)) { ceFault = true; return; }
+    auto off = chipOffset(bar,a);
+    if (off == UINT32_MAX) { ceFault = true; return; }
+    regWrite(bar,off,v);
+    ioBarrier();
+}
 unsigned scanState; // 0 unavailable/in progress, 1 complete, 2 queued
 unsigned completedRound;
 Survey published;
@@ -34,12 +56,24 @@ int radioTick(uint64_t now)
 {
     const auto old = radio.phase;
     int rc = 0;
+    if (old == Off && stationMode) {
+        tb520fu_wifi_mac(station.mac);
+        if (!station.plan(radio,service.pool,{nullptr,readDp,writeDp}) || ceFault) return -89;
+    }
     if (old == Off) rc = radio.begin(service.pool, {nullptr, readCe, writeCe}, now);
     else {
         unsigned queued = 2;
         const bool again = old == Complete && __atomic_compare_exchange_n(&scanState, &queued, 0, false,
                                                                           __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+        if (again && stationMode) station.list.count=0;
         rc = radio.poll(now, again);
+    }
+    if (!rc && !ceFault && stationMode) {
+        unsigned join = 3;
+        if (old == Complete && __atomic_compare_exchange_n(&scanState,&join,4,false,
+                                                           __ATOMIC_ACQ_REL,__ATOMIC_RELAXED))
+            station.start(now);
+        station.tick(radio,now);
     }
     if (ceFault) rc = -77;
     if (rc || old != radio.phase)
@@ -57,6 +91,30 @@ int radioTick(uint64_t now)
 // complete survey until this consumer queues another scan.
 void scanCommand(const char *arg)
 {
+    if (!__builtin_strncmp(arg,"join ",5)) {
+        if (__atomic_load_n(&scanState,__ATOMIC_ACQUIRE)!=1 || !stationMode) {
+            printf("TB520FU WiFi: busy or unavailable\n");
+            return;
+        }
+        const char *hex=arg+5;
+        unsigned n=__builtin_strlen(hex);
+        if (n<=64 || n>128 || (n&1)) return;
+        for (unsigned i=0;i<n;++i)
+            if (!(hex[i]>='0' && hex[i]<='9') && !(hex[i]>='A' && hex[i]<='F')) return;
+        for (unsigned i=0;i<n;++i) {
+            unsigned c=hex[i];
+            if (c>='0' && c<='9') c-='0';
+            else if (c>='A' && c<='F') c-='A'-10;
+            else return;
+            auto &b=i<n-64?station.target[i/2]:station.keys.pmk[(i-(n-64))/2];
+            if (!(i&1)) b=c<<4;
+            else b|=c;
+        }
+        station.targetLength=(n-64)/2;
+        __atomic_store_n(&scanState,3,__ATOMIC_RELEASE);
+        printf("TB520FU WiFi: join queued\n");
+        return;
+    }
     if (!__builtin_strcmp(arg, "scan")) {
         unsigned done = 1;
         const bool queued = __atomic_compare_exchange_n(&scanState, &done, 2, false,

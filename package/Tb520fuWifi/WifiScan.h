@@ -88,6 +88,10 @@ enum RadioPhase : unsigned {
 };
 
 struct Radio {
+    void *ctx;
+    const uint8_t *ownMac;
+    void (*onHtt)(void *,const uint8_t *,unsigned);
+    void (*onEvent)(void *,unsigned,const uint8_t *,unsigned,uint64_t);
     Ce ce;
     ChipIo io;
     Htc htc;
@@ -113,7 +117,7 @@ struct Radio {
 
     int begin(Arena &pool, const ChipIo &ops, uint64_t now)
     {
-        if (phase != Off || !cePlan(ce, pool, kCePipeMaskWithHtt) || !htt.plan(pool)) return -60;
+        if (phase != Off || !cePlan(ce, pool, kCePipeMaskWithHtt) || (!htt.ptr && !htt.plan(pool))) return -60;
         io = ops;
         htcBegin(htc);
         dmaMb();
@@ -151,6 +155,7 @@ struct Radio {
             return 0;
         }
         if (rx.kind == kHtcPayload && rx.endpoint == htt.endpoint && rx.length >= 4) {
+            if (onHtt) onHtt(ctx,rx.payload,rx.length);
             if (phase == AwaitVersion && rx.payload[0] == 0) {
                 htt.version = wmiGet(rx.payload,0);
                 if (rx.payload[2] != 3) return -79;
@@ -163,6 +168,7 @@ struct Radio {
         ++events;
         const auto *p = rx.payload + 4;
         const unsigned n = rx.length - 4;
+        if (onEvent) onEvent(ctx,lastEvent,p,n,now);
         switch (lastEvent) {
         case kWmiEvtServiceAvailable: {
             unsigned size = 0;
@@ -238,7 +244,7 @@ struct Radio {
         case Create: {
             // A scan-only vdev must have a unicast address even when OTP is blank.
             const uint8_t local[6] = {0x02, 0x52, 0x00, 0x78, 0x50, 0x01};
-            return wmiBuildVdevCreate(w, dst, room, 0, wmiMacUsable(ready.mac) ? ready.mac : local,
+            return wmiBuildVdevCreate(w, dst, room, 0, ownMac ? ownMac : wmiMacUsable(ready.mac) ? ready.mac : local,
                                       kWmiPdevIdSoc, caps.rfChains);
         }
         case Channels: return assocBuildChanList(w, dst, room, channels, false);
@@ -251,6 +257,9 @@ struct Radio {
     {
         cePoll(ce, io, [&](unsigned event, unsigned, uint8_t *buf, unsigned len, unsigned) {
             if (!error && event == kCeReceived) error = receive(buf, len, now);
+            // A completed WMI command may still contain a temporal key.
+            if (event == kCeSent && ownMac)
+                for (unsigned i=0;i<len;++i) static_cast<volatile uint8_t *>(buf)[i]=0;
         });
         if (error) return error;
         if (ce.error) return -72;
