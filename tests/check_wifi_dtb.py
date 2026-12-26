@@ -35,6 +35,8 @@ check(cells(cnss, 'wlan-en-gpio')[1] == 16 and cells(cnss, 'qcom,wlan-rc-num') =
 qrtr = '/soc/qcom,qrtr-mhi-cnss'
 check(cells(qrtr, 'qcom,dev-id') == cells(cnss, 'supported-ids') == [0x1107], 'kiwi QRTR')
 check(cells(qrtr, 'qcom,net-id') == [1] and cells(qrtr, 'qcom,low-latency') == [], 'QRTR link')
+check(cells(cnss, 'reg') == [0xb0000000, 0x10000], 'IPA outside scan DMA window')
+check(subprocess.check_output(['fdtget', sys.argv[1], group, 'qcom,iommu-pagetable'], text=True).strip() == 'coherent', 'CE ring coherence')
 phy = (source / 'LapisPhy.h').read_text()
 pairs = re.findall(r'\{(0x[0-9a-f]+), (0x[0-9a-f]+)\}', phy)
 seq = [cell for a, b in pairs for cell in (int(a, 16), int(b, 16), 0)]

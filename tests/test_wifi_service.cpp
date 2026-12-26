@@ -5,6 +5,7 @@ using namespace LapisWifi;
 using namespace LapisWifi::ipcrdetail;
 
 static Service s{};
+static unsigned phyCount;
 static uint8_t data[residentBytes], board[boardBytes], regdb[regdbBytes], m3[m3Bytes];
 static uint32_t readReg(void *, uint32_t off) { return off == kMhiChdbOff ? 0x400 : 0x900; }
 static void writeReg(void *, uint32_t off, uint32_t) { assert(off < 0x10000); }
@@ -30,6 +31,29 @@ static void drain()
             if (s.step == Host) {
                 auto demand = qmiTlvReader(m, 0x33);
                 assert(demand.size == 1 && qmiTake(demand, 1) == 1 && s.phyDemand == 1);
+            }
+            if (s.step == Host) {
+                auto mlo = qmiTlvReader(m, 0x26);
+                auto peers = qmiTlvReader(m, 0x24);
+                if (!s.scanning) assert(mlo.bad && peers.bad);
+                else {
+                    assert(peers.size == 2 && qmiTake(peers, 2) == 32);
+                    assert(mlo.size == 18 && !qmiTake(mlo, 1));
+                    assert(qmiTake(mlo, 1) == (phyCount == 1 ? 1 : 2));
+                    assert(qmiTake(mlo, 2) == (phyCount == 1 ? 0 : 0x100));
+                    assert(qmiTake(mlo, 2) == (phyCount == 1 ? 1 : 0x101));
+                    assert(!qmiTake(mlo, 8) && !qmiTake(mlo, 4) && !mlo.bad);
+                }
+            }
+            if (s.step == WlanIni) assert(m.message == 0x2f);
+            if (s.step == WlanConfig) {
+                auto pipes = qmiTlvReader(m, 0x11), routes = qmiTlvReader(m, 0x12);
+                assert(m.message == 0x23 && pipes.size == 181 && routes.size == 169);
+                assert(qmiTake(pipes, 1) == 9 && qmiTake(routes, 1) == 14);
+            }
+            if (s.step == WlanMode) {
+                auto mode = qmiTlvReader(m, 1);
+                assert(m.message == 0x22 && mode.size == 4 && qmiTake(mode, 4) == 0);
             }
             if (s.step == Respond) {
                 auto mem = qmiTlvReader(m, 1);
@@ -70,7 +94,7 @@ static void packet(unsigned type, unsigned ind = 0, bool stale = false)
         QmiWriter w;
         qmiBegin(w, body, 256, ind ? kQmiIndication : kQmiResponse, s.transaction + stale, ind ? ind : s.pending);
         if (!ind) qmiU32(w, 2, 0);
-        if (!ind && s.step == Phy) qmiU8(w, 0x17, 1);
+        if (!ind && s.step == Phy) { qmiU8(w, 0x17, 1); if (phyCount) qmiU8(w, 0x10, phyCount); }
         if (!ind && s.step == Cap) {
             qmiU32(w, 0x10, 2);
             qmiU32(w, 0x11, 0xff);
@@ -100,8 +124,10 @@ static void packet(unsigned type, unsigned ind = 0, bool stale = false)
     assert(!event(1, 0x22, 21, r.bus + r.rp * 16, 2, len + 32));
 }
 
-int main()
+int main(int argc, char **)
 {
+    s.scanning = argc > 1;
+    phyCount = argc <= 2 ? 1 : argc == 3 ? 2 : 0;
     Arena small{data, 4096, 16384};
     uint64_t bus = 17;
     assert(!arenaAlloc(small, 12288, &bus) && small.next == 4096 && bus == 17);
@@ -155,14 +181,14 @@ int main()
     assert(s.step == Phy && s.pending == 0x57);
     packet(1, 0, true);
     assert(s.ignored == 1 && s.router.resumes_sent == 1 && !s.replies);
-    while (s.step != Ready) {
-        assert(s.pending && s.requests <= 25);
+    while (s.step != (s.scanning ? Online : Ready)) {
+        assert(s.pending && s.requests <= (s.scanning ? 28u : 25u));
         if (s.step == Host) packet(1, 0x35);
         if (s.step == Respond) packet(1, 0x37);
         if (s.step == M3) packet(1, 0x38);
         packet(1);
     }
-    assert(s.replies == 25 && s.indications == 3 && s.regions[0].address == 0x98800000 && s.regions[1].address == 0x99000000);
+    assert(s.replies == (s.scanning ? 28u : 25u) && s.indications == 3 && s.regions[0].address == 0x98800000 && s.regions[1].address == 0x99000000);
     for (unsigned i = 0; i < 300; ++i) {
         packet(1, 0x38);
         assert(!event(0, 0x20, 0, 0, 2));

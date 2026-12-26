@@ -5,6 +5,7 @@
 #pragma once
 #include "WifiChannels.h"
 #include "WifiQmi.h"
+#include "WifiRadioDefs.h"
 
 namespace LapisWifi {
 constexpr uint32_t clientPort = 0x4000, serviceId = 0x45, instanceWord = 0x101;
@@ -12,7 +13,7 @@ constexpr uint32_t boardBytes = 88760, regdbBytes = 24310, m3Bytes = 299660;
 constexpr uint32_t chunk = 6144;
 enum Step : unsigned {
     StartOut = 1, StartIn, Discover, Phy, Register, Host, WaitMemory,
-    Respond, WaitMemoryReady, Cap, Regdb, Board, M3, WaitReady, Ready
+    Respond, WaitMemoryReady, Cap, Regdb, Board, M3, WaitReady, Ready, WlanIni, WlanConfig, WlanMode, Online
 };
 struct Region { uint32_t size, type; uint64_t address; };
 
@@ -32,7 +33,8 @@ struct Service {
     Step step;
     int failure;
     bool memoryReady, fwReady;
-    uint8_t phyDemand;
+    uint8_t phyDemand, radios;
+    bool scanning;
 
     bool plan(uint8_t *data, uint32_t size, const Tb520fuWifiMhiPlan &p)
     {
@@ -123,6 +125,9 @@ struct Service {
         s.pending = 0;
         ++s.replies;
         if (s.step == Phy) {
+            auto phys = qmiTlvReader(m, 0x10);
+            // Linux ath12k hw.c uses def_num_link=2 for WCN7850 without num_phy.
+            s.radios = phys.bad ? 2 : phys.size == 1 ? uint8_t(qmiTake(phys, 1)) : 0;
             auto demand = qmiTlvReader(m, 0x17);
             s.phyDemand = demand.size == 1 ? uint8_t(qmiTake(demand, 1)) : 0xff;
         }
@@ -157,6 +162,9 @@ struct Service {
         case Respond: id = 0x36; break;
         case Cap: id = 0x24; break;
         case Regdb: case Board: id = 0x25; break;
+        case WlanIni: id = 0x2f; break;
+        case WlanConfig: id = 0x23; break;
+        case WlanMode: id = 0x22; break;
         case M3: id = 0x3c; break;
         default: return true;
         }
@@ -182,6 +190,19 @@ struct Service {
             qmiU8(w, 0x17, 1);
             qmiU8(w, 0x1a, 0);
             qmiU8(w, 0x1c, 0);
+            // Ath12kWifi/tools/prepare.sh @4c507c1: WCN7850 needs a peer
+            // budget even for one radio. Linux v6.16 qmi.c uses 3 fixed slots.
+            if (scanning && (radios == 1 || radios == 2)) {
+                qmiU8(w, 0x21, 1);
+                qmiTlvBegin(w, 0x22); qmiLe(w, 0, 2); qmiTlvEnd(w);
+                qmiU8(w, 0x23, 0);
+                qmiTlvBegin(w, 0x24); qmiLe(w, 32, 2); qmiTlvEnd(w);
+                qmiU8(w, 0x25, 1);
+                // chip_id, num_local_links, hw_link_id[2], valid_mlo_link_id[2].
+                const uint8_t second = radios == 2;
+                const uint8_t chips[18] = {0, radios, 0, second, 1, second};
+                qmiBytes(w, 0x26, chips, sizeof chips, 0);
+            }
             qmiU64(w, 0x27, 0x18); // QDSS config absent, no PERST pull
             // UniXNU-tb710fu@4c507c1 drivers/Ath12kWifi/tools/prepare.sh
             // advertises host support even when the optional PHY TLV is absent.
@@ -209,6 +230,36 @@ struct Service {
             qmiU8(w, 0x15, step == Board ? 1 : 4);
             break;
         }
+        // Sm8750Wifi/WifiWlfw.h wlfwBuildCfg. Direct ring doorbells,
+        // no shadow register table or host-side packet datapath yet.
+        case WlanIni:
+            qmiU8(w, 0x10, 1);
+            break;
+        case WlanConfig:
+            qmiBytes(w, 0x10, "WIN", 3, 0);
+            qmiTlvBegin(w, 0x11);
+            qmiLe(w, kCePipeCount, 1);
+            for (const auto &p : kCePipes) {
+                qmiLe(w, p.pipe, 4);
+                qmiLe(w, p.dir, 4);
+                qmiLe(w, p.entries, 4);
+                qmiLe(w, p.bytesMax, 4);
+                qmiLe(w, p.flags, 4);
+            }
+            qmiTlvEnd(w);
+            qmiTlvBegin(w, 0x12);
+            qmiLe(w, kCeServiceCount, 1);
+            for (const auto &p : kCeServices) {
+                qmiLe(w, p.service, 4);
+                qmiLe(w, p.dir, 4);
+                qmiLe(w, p.pipe, 4);
+            }
+            qmiTlvEnd(w);
+            break;
+        case WlanMode:
+            qmiU32(w, 1, 0);
+            qmiU8(w, 0x10, 0);
+            break;
         case M3:
             qmiU64(w, 1, m3Bus);
             qmiU32(w, 2, m3Bytes);
@@ -285,10 +336,11 @@ struct Service {
             if (step == WaitMemory && count) step = Respond;
             if (step == WaitMemoryReady && memoryReady) step = Cap;
             if (step == WaitReady && fwReady) step = Ready;
+            if (step == Ready && scanning) step = WlanIni;
             if (!pending && !request()) return -46;
         }
         if (step != before || replies != oldReplies) deadline = now + (step == StartIn ? 2000 : 10000);
-        return step != Ready && now >= deadline ? -47 : 0;
+        return step != Ready && step != Online && now >= deadline ? -47 : 0;
     }
 };
 }

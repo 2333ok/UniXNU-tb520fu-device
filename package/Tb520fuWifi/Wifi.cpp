@@ -11,6 +11,7 @@
 #include "WifiMhi.h"
 #include "WifiDma.h"
 #include "WifiService.h"
+#include "WifiScan.h"
 
 extern "C" IOLock *lapis_apps_smmu_lock(void);
 extern "C" int tb710fu_cdc_smmu_settled(void) __attribute__((weak_import));
@@ -593,9 +594,10 @@ void worker(void *, wait_result_t)
 extern "C" void tb520fu_wifi_start(void)
 {
     unsigned mode = 0;
-    if (!PE_parse_boot_argn("wifi", &mode, sizeof mode) || (mode < 1 || mode > 3)) return;
+    if (!PE_parse_boot_argn("wifi", &mode, sizeof mode) || (mode < 1 || mode > 4)) return;
     boot::requested = mode >= 2;
-    boot::resident = mode == 3;
+    boot::resident = mode >= 3;
+    boot::service.scanning = mode == 4;
     if (boot::requested) {
         // Extract before the boot addon is reclaimed by the exec path.
         boot::addon = tb710fu_a750_addon_extract("Wifi/amss.bin", LapisWifi::imageBytes, &boot::firmware);
@@ -614,11 +616,12 @@ extern "C" void tb520fu_wifi_start(void)
 }
 
 #if defined(XNU_TB520FU_CDC) && XNU_TB520FU_CDC
-extern "C" void tb520fu_wifi_report(void)
+extern "C" void tb520fu_wifi_report(const char *arg)
 {
+    if (arg && *arg) return boot::scanCommand(arg);
     const bool live = boot::report();
     if (!__atomic_load_n(&finished, __ATOMIC_ACQUIRE)) {
-        if (!live) printf("TB520FU WiFi: no completed probe (wifi=1/2/3)\n");
+        if (!live) printf("TB520FU WiFi: no completed probe (wifi=1/2/3/4)\n");
         return;
     }
     printf("TB520FU WiFi: rc=%d rails=%u/7 gdsc=%x/%x votes=%x clkref=%u ltssm=%x debug=%x/%x "

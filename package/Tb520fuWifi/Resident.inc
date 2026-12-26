@@ -25,9 +25,11 @@ uint64_t nowMs()
     return ns / 1000000;
 }
 
+#include "ScanReport.inc"
+
 // Single writer. CDC must never block the worker or follow live DMA pointers.
 uint32_t generation;
-char statusLine[512];
+char statusLine[768];
 
 void snapshot(int rc, uint64_t now)
 {
@@ -38,13 +40,21 @@ void snapshot(int rc, uint64_t now)
         "TB520FU WiFi: resident ms=%llu rc=%d step=%u ee=%u state=%u msi=%x/%u fsr=%x "
         "ch=%u/%u posted=%u events=%u ack=%u tx=%u/%u rx=%u drop=%u code=%x "
         "\nTB520FU WiFi: hello=%u services=%u peer=%x/%x resume=%u pending=%x txn=%u qmi=%u/%u ind=%u ignored=%u "
-        "result=%x/%x regions=%u used=%x chip=%x board=%x version=%x",
+        "result=%x/%x regions=%u used=%x chip=%x board=%x version=%x"
+        "\nTB520FU WiFi: radio=%u ce=%u/%u/%u drop=%u htc=%u ep=%u credits=%d wmi=%u last=%x mode=%x "
+        "rules=%u chan=%u scan=%u start=%u visits=%u ev=%x reason=%u frames=%u aps=%u bad=%u htt=%x rings=%u refill=%u mgmt=%u",
         (unsigned long long)now, rc, unsigned(s.step), mhi.ee, mhi.state, seen, messages, fsr,
         p.started[0], p.started[1], ipcrOutstanding(p.in), s.events, s.ctx.acks,
         p.sent, p.txDone, p.received, p.dropped, p.lastCode, s.router.hello_sent,
         s.router.remote_count, s.node, s.port, s.router.resumes_sent, s.pending, s.transaction,
         s.requests, s.replies, s.indications, s.ignored, s.resultCode, s.errorCode,
-        s.count, s.pool.next, s.chip, s.boardId, s.version);
+        s.count, s.pool.next, s.chip, s.boardId, s.version,
+        unsigned(radio.phase), radio.ce.sent, radio.ce.completions, radio.ce.received, radio.ce.dropped,
+        radio.htc.ready, radio.endpoint, radio.htc.ep[radio.endpoint].credits, radio.events,
+        radio.lastEvent, radio.modeStatus, radio.domain.ruleCount, radio.channels.count, radio.round,
+        radio.started, radio.visited, radio.lastScan, radio.reason, radio.results.frames,
+        radio.results.count, radio.results.bad, radio.htt.version, radio.htt.sent,
+        radio.htt.ptr ? radio.htt.ptr[1] : 0, radio.htt.management);
     __atomic_add_fetch(&generation, 1, __ATOMIC_SEQ_CST);
     for (unsigned i = 0; i < sizeof line; ++i) __atomic_store_n(statusLine+i, line[i], __ATOMIC_RELAXED);
     __atomic_add_fetch(&generation, 1, __ATOMIC_SEQ_CST);
@@ -61,13 +71,14 @@ bool report()
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (seq != __atomic_load_n(&generation, __ATOMIC_RELAXED)) continue;
         // CDC truncates a single printf at 255 bytes.
-        unsigned split = 0;
-        while (split < sizeof line - 1 && line[split] && line[split] != '\n') ++split;
-        if (line[split] == '\n') {
-            line[split] = 0;
-            printf("%s\n", line);
-            printf("%s\n", line + split + 1);
-        } else printf("%s\n", line);
+        char *start = line;
+        for (char *p = line; *p; ++p) {
+            if (*p != 10) continue;
+            *p = 0;
+            printf("%s\n", start);
+            start = p + 1;
+        }
+        printf("%s\n", start);
         return true;
     }
     return false;
@@ -92,9 +103,11 @@ int serve()
                 tb520fu_wifi_mhi_ee(&mhi) == TB520FU_WIFI_EE_RDDM || mhi.ee == UINT32_MAX) rc = -52;
         }
         if (!rc) rc = service.poll(now);
-        if (rc || last != service.step || now >= next) {
+        const auto previous = radio.phase;
+        if (!rc && service.step == Online) rc = radioTick(now);
+        if (rc || previous != radio.phase || last != service.step || now >= next) {
             if (last != Respond && service.step == Respond) {
-                IOLog("TB520FU WiFi: demand phy=%x host=1 regions=%u\n", service.phyDemand, service.count);
+                IOLog("TB520FU WiFi: demand phy=%x host=1 regions=%u links=%u\n", service.phyDemand, service.count, service.radios);
                 for (unsigned i = 0; i < service.count; ++i) {
                     const auto &r = service.regions[i];
                     IOLog("TB520FU WiFi: mem[%u] type=%x size=%x iova=%llx\n",
@@ -104,10 +117,14 @@ int serve()
             snapshot(rc, now);
             next = now + 1000;
             if (rc || last != service.step) IOLog("TB520FU WiFi: step=%u rc=%d\n", unsigned(service.step), rc);
-            if (rc) return rc;
-            if (last != Ready && service.step == Ready) releaseBoard();
+            if (rc) {
+                __atomic_store_n(&scanState, 0, __ATOMIC_RELEASE);
+                if (radio.programmed && rc != -51 && rc != -52 && !ceFault) ceStop(radio.ce, radio.io);
+                return rc;
+            }
+            if (last < Ready && service.step >= Ready) releaseBoard();
             last = service.step;
         }
-        IOSleep(last == Ready ? 10 : 1);
+        IOSleep(last == Ready || radio.phase == Complete ? 10 : 1);
     }
 }

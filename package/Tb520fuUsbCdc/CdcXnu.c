@@ -38,7 +38,7 @@ extern void native_tb520fu_gop_display_start(void);
 extern uint32_t tb710fu_rpmh_irq_update(uintptr_t, uint32_t, uint32_t);
 extern void tb710fu_adsp_report(void);
 extern void tb520fu_audio_report(void);
-extern void tb520fu_wifi_report(void);
+extern void tb520fu_wifi_report(const char *);
 extern void tb520fu_gop_display_report(void);
 extern void tb710fu_a750_start(void);
 extern void tb710fu_a750_report(void);
@@ -887,7 +887,7 @@ static void cdc_shell_help(void)
 {
     cdc_log("TB520FU CDC SHELL: commands\n");
     cdc_log("  help        this text\n");
-    cdc_log("  wifi       WiFi MHI and QMI status\n");
+    cdc_log("  wifi       WiFi MHI and QMI status, wifi scan, wifi results\n");
     cdc_log("  audio      ADSP and speaker status\n");
     cdc_log("  disp        GopDisplay clients/swaps/transfers/retires\n");
     cdc_log("  gpu         A750 GPU bringup & submission status\n");
@@ -926,7 +926,7 @@ static void cdc_exec_pending_cmd(void)
         tb710fu_a750_report();
         return;
     } else if (cmd == 16u) {
-        tb520fu_wifi_report();
+        tb520fu_wifi_report(gRxArg);
         return;
     } else if (cmd == 25u) {
         tb710fu_adsp_report();
