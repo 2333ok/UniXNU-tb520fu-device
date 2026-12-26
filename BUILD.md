@@ -1,0 +1,297 @@
+# 在 Linux / WSL2 构建 TB520FU 的 macOS 27.3 引导镜像
+
+[返回设备进度](README.md) · [框架构建说明](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/blob/3de9aa3c3f7d85db5a03e8f38a7c7552c939a116/docs/zh/building.md)
+
+目标是从源码生成 **Android boot v4 格式的 `boot.img`**，复现天马屏 120 Hz、原生 Wi-Fi 和蓝牙的开发配置。本文覆盖主机工具、源码、输入校验、编译、打包和引导前验收。首次安装 macOS、分区和恢复系统不在本文范围内。
+
+> **先判断能否复现。** 两个 Git 仓库不提供 Apple 系统、设备固件、个人 Data 种子或已签名的图形运行时。只有源码时，可以准备工具链和检查配置。完成开发版打包还需要第 2 节的外部输入。临时引导也可能写入 Data，请只使用已备份、已有匹配 APFS 系统卷和持久化 Data 布局的测试机。
+
+## 1. 创建独立工作目录
+
+验证环境为 Ubuntu 24.04 x86_64。Windows 用户可在 PowerShell 7 运行 `wsl.exe -d Ubuntu-24.04`。以下命令在**同一个 Bash 会话**按顺序执行，使用 Linux 文件系统，保留大小写、执行位和符号链接。LLVM、XNU 和 IPSW 都需要大量空间，先用 `df -h "$HOME"` 和 `free -h` 检查资源。内存紧张时下调并行数。
+
+以下操作只用于全新目录。已有工作树请另选目录，尤其不要对正在开发的分支执行检出或覆盖操作。
+
+```bash
+set -euo pipefail
+umask 077
+sudo apt-get update
+sudo apt-get install -y git curl ca-certificates python3 python3-venv python3-pip \
+  build-essential cmake ninja-build clang-18 llvm-18 lld-18 nasm acpica-tools \
+  device-tree-compiler mtools dosfstools gzip xz-utils zstd unzip patch
+ROOT="$HOME/lapis-build"
+mkdir "$ROOT"
+F="$ROOT/work/dev"
+I="$ROOT/inputs/tb520fu"
+T="$ROOT/build/linux-mach-o"
+export UNIXNU_DEVICE="$ROOT/work/tb520fu" UNIXNU_OUT="$ROOT/build/tb520fu-dev"
+D="$UNIXNU_DEVICE"
+U="$UNIXNU_OUT/uefi-sheng"
+export TMPDIR="$UNIXNU_OUT/tmp" PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$ROOT/work" "$I" "$T" "$TMPDIR"
+checkout_pin() {
+  git clone --no-checkout "$1" "$2"
+  git -C "$2" checkout --detach "$3"
+}
+checkout_pin https://github.com/nfe613920-cmyk/UniXNU-TB520FU.git "$F" 3de9aa3c3f7d85db5a03e8f38a7c7552c939a116
+checkout_pin https://github.com/nfe613920-cmyk/UniXNU-tb520fu-device.git "$D" 9e010f66e6b539bae6ff83649f35b23c550b1069
+checkout_pin https://github.com/UniXNU/uefi-sheng.git "$U" 66421cb7bb5694843aec8de1ca3d1de4c20cca38
+git -C "$F" submodule update --init --recursive
+git -C "$D" submodule update --init --recursive
+cd "$F"
+```
+
+设备基线刻意固定在 Wi-Fi 误报修复提交，方便核对真机结果。使用较新的 `dev` 时同步复核 [board.toml](board.toml)、[feeds.toml](feeds.toml)、[unixnu.lock](unixnu.lock) 和固件要求。
+
+## 2. 准备外部输入
+
+将以下文件放在 `$I` 下。密钥、平台身份、Data 和包含它们的镜像均留在本机。
+
+| 相对路径 | 来源及用途 |
+| --- | --- |
+| `device-dump/live.dtb` | 本机原厂环境导出的二进制实时设备树。可从有读取权限的 Android 环境导出 `/sys/firmware/fdt`。不要把文本 DTS 改名 |
+| `UniversalMac_27.3_26C5035r_Restore.ipsw` | 自行从 Apple 获取的对应完整恢复包，用于提取匹配的内核缓存 |
+| `firmware/vendor/bt_firmware/image/hmtbtfw20.tlv` 和 `hmtnv20_Lapis.bin` | 本机 ZUI vendor 的蓝牙补丁和 NVM。[服务构建脚本](scripts/build-tb520fu-macos27-services.py) 逐项校验哈希 |
+| `data.dbr` | 与本人测试机持久化布局和身份匹配的打包 Data 种子。开发基线逻辑容量为 128 GiB。不能用空文件或裸 APFS 镜像代替 |
+| `runtime/bdf.bin`、`runtime/owner.bin` | 配套的 NGPUADD2 完整包和 owner trust cache。可从自己已验证的构建中取用，或按第 5 节组合。这里的 `bdf.bin` 是整个 addon，单独的无线板级数据无法替代它 |
+
+记录原设备使用的非零 64 位十六进制平台种子，稍后在本地输入。已部署的设备要沿用原值。该版本的 `[payload.runtime]` 已关闭自动生成，框架不会自动补齐这些个人输入。
+
+```bash
+export TB520FU_BT_FW="$I/firmware/vendor/bt_firmware/image"
+for file in "$I/device-dump/live.dtb" "$I/UniversalMac_27.3_26C5035r_Restore.ipsw" \
+  "$TB520FU_BT_FW/hmtbtfw20.tlv" "$TB520FU_BT_FW/hmtnv20_Lapis.bin" "$I/data.dbr"; do
+  test -s "$file" || { echo "缺少 $file"; exit 1; }
+done
+fdtget -t s "$I/device-dump/live.dtb" / compatible
+(cd "$D" && python3 -B tests/check_wifi_dtb.py "$I/device-dump/live.dtb" &&
+ python3 -B tests/check_bt_dtb.py "$I/device-dump/live.dtb")
+```
+
+核对 `qcom,lapis-qrd`、SM8650 和两项检查的输出。若板型、屏幕或固件不一致，先核对差异。
+
+## 3. 安装主机工具并构建 arm64e Clang
+
+安装器会使用管理员权限安装系统依赖及 XNU 兼容工具，建议在专用 Linux 环境运行。先检查脚本和软件包列表。
+
+```bash
+cd "$F"
+export UNIXNU_TOOLCHAIN=/opt/unixnu-linux
+python3 scripts/linux/setup-toolchain.py --print-packages
+sudo env TMPDIR="$T" PYTHONUNBUFFERED=1 python3 scripts/linux/setup-toolchain.py \
+  --package-manager apt -j 4 2>&1 | tee "$T/setup.log"
+python3 scripts/linux/setup-toolchain.py --check
+for tool in clang ld libtool nm lipo mig iig; do xcrun --find "$tool"; done
+```
+
+保留标准工具链，另编内核专用 Clang。框架补丁提供 XNU 内建函数，设备补丁支持指针认证参数和内核 ABI。
+
+```bash
+L="$T/llvm-project"
+git clone --filter=blob:none --no-checkout https://github.com/llvm/llvm-project.git "$L"
+git -C "$L" checkout --detach 58c46bae21181fb4240cf964461bea738d96d50e
+for p in "$F/scripts/linux/llvm-xnu-builtin-type.patch" \
+  "$D/patches/llvm/0001-llvm-ptrauth-null-values.patch" \
+  "$D/patches/llvm/0002-arm64e-kernel-abi.patch"; do
+  git -C "$L" apply --check "$p"
+  git -C "$L" apply "$p"
+done
+cmake -G Ninja -S "$L/llvm" -B "$T/obj" -DCMAKE_BUILD_TYPE=Release \
+  -DLLVM_ENABLE_PROJECTS=clang -DLLVM_TARGETS_TO_BUILD=AArch64 \
+  -DLLVM_ENABLE_ASSERTIONS=ON -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
+  -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_PARALLEL_LINK_JOBS=1 \
+  -DCMAKE_INSTALL_PREFIX="$T/llvm-arm64e"
+ninja -C "$T/obj" -j4 install-clang install-clang-resource-headers
+export CROSS_CLANG="$T/llvm-arm64e/bin/clang"
+echo 'int probe(void) { return 42; }' | "$CROSS_CLANG" -target arm64e-apple-macos26.0 \
+  -mllvm -arm64e-kernel-abi -x c -c - -o "$T/probe.o"
+python3 - "$T/probe.o" <<'PY'
+import struct, sys
+with open(sys.argv[1], 'rb') as f:
+    assert struct.unpack('<III', f.read(12)) == (0xfeedfacf, 0x100000c, 0xc0000002)
+print('arm64e kernel ABI OK')
+PY
+```
+
+若得到 `0x80000002`，检查 `CROSS_CLANG` 和第二个设备补丁。不要修改已编译文件的头部来跳过检查。
+
+## 4. 准备 UEFI、配置和源码依赖
+
+下面的复制和补丁只在第 1 节新建的专用 UEFI 目录做一次。框架会按板级配置初始化所需 Mu 子模块。
+
+```bash
+cd "$F"
+cp -a "$D/firmware/overlay/." "$U/"
+for p in "$D/firmware/0001-simplefb-validate-region-and-propagate-gop-errors.patch" \
+         "$D/firmware/0002-bootshim-unxnfat1-mailbox.patch"; do
+  git -C "$U" apply --check "$p"
+  git -C "$U" apply "$p"
+done
+test -f "$U/Resources/Configs/tb520fu.toml"
+export CLANG_BIN=/usr/lib/llvm-18/bin
+OS=macos-27.3-26C5035r
+CFG="$I/unixnu.local.toml"
+read -rsp '输入本机平台种子（1 至 16 位十六进制，不含 0x） ' seed
+echo
+[[ "$seed" =~ ^[[:xdigit:]]{1,16}$ && "$seed" =~ [1-9a-fA-F] ]] || exit 1
+export UNIXNU_UNIQUE_CHIP_ID="$seed"
+unset seed
+cat > "$CFG" <<'TOML'
+[build]
+device = "../../work/tb520fu"
+dtb = "device-dump/live.dtb"
+ipsw = "UniversalMac_27.3_26C5035r_Restore.ipsw"
+kernelcache = "../../build/tb520fu-dev/ipsw/26C5035r/kernelcache.decompressed"
+gpu_backend = "native"
+jobs = 4
+target = "DEBUG"
+uefi = "../../build/tb520fu-dev/uefi-sheng"
+data_ramdisk = "data.dbr"
+TOML
+./unixnu defconfig tb520fu_macos_defconfig -D "$D" --os "$OS" --config "$CFG"
+./unixnu fetch --os "$OS" --config "$CFG"
+./unixnu status --json --os "$OS" --config "$CFG"
+./unixnu ipsw info --os "$OS" --config "$CFG"
+./unixnu ipsw fetch KernelCache --os "$OS" --config "$CFG"
+KC="$UNIXNU_OUT/ipsw/26C5035r/kernelcache.decompressed"
+echo "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9  $KC" | sha256sum -c -
+```
+
+TOML 中的相对路径以配置文件所在目录为起点。确认输出为 `tb520fu`、`26C5035r` 和 `tb520fu_macos`。重新打开终端后需恢复变量并重新输入种子，不要重复应用补丁。
+
+## 5. 准备图形、音频和 Wi-Fi 运行时
+
+**已有配套的完整包**时，直接使用第 2 节的文件，跳过下面的可选合并步骤。开发机上曾验证的 22 项版本 SHA-256 如下。自己签名或改变输入后，哈希会变化。
+
+```text
+df4c352432cde45c9755894eea6a84a3d92ed0454c6699abc03346a950487699  runtime/bdf.bin
+8ea5e4d842c649713f17a8aa7b21b4b5fb579bb07359065cb8c0a98466b84e77  runtime/owner.bin
+```
+
+**可选合并步骤**适用于已有自己签名的基础图形包 `$I/gpu-addon.bin` 和匹配的 `$I/owner-trust-cache.bin` 的开发者。基础包需要与内核匹配的 NativeMetal、Adreno 固件和相关用户态组件。参考框架的 `scripts/make-gpu-addon.py --help` 和 `scripts/trust-append-module.py --help`。基础包、个人 Data 和本地签名环境均需单独准备，设备仓没有从原厂 IPSW 一键生成它们的脚本。
+
+额外准备 MacOSX26.1 SDK、支持 arm64e 的 ld64 和 rcodesign，按 [HAL 脚本](scripts/build-tb520fu-audio-hal.sh) 放好工具。ZUI vendor 需包含 `firmware_mnt/image` 下的 ADSP、ADSP DTB 分片及 `firmware/aw882xx_acf.bin`。将 linux-firmware 20260916 对应的 WCN7850 `amss.bin`、`board-2.bin` 和 `m3.bin` 放到 `$I/wcn7850/`。脚本会校验输入并提取 PCI 板级数据和监管数据库。
+
+```bash
+R="$I/runtime"
+mkdir "$R"
+test -x "$T/apple-ld64/bin/aarch64-apple-darwin-ld"
+test -x "$T/apple-ld64/bin/rcodesign"
+bash "$D/scripts/build-tb520fu-audio-hal.sh" "$F" "$T" "$I/sdk/MacOSX26.1.sdk" \
+  "$I/owner-trust-cache.bin" "$R/hal"
+python3 -B "$D/scripts/make-tb520fu-audio.py" "$F" "$I/gpu-addon.bin" \
+  "$I/firmware/vendor" "$R/audio.bin" --hal "$R/hal/Tb520fuAudio.driver"
+python3 -B "$D/scripts/make-tb520fu-wifi.py" "$F" "$R/audio.bin" \
+  "$I/wcn7850/amss.bin" "$R/bdf.bin" --wcn7850
+cp "$R/hal/owner.bin" "$R/owner.bin"
+```
+
+两条路径都执行以下检查。核对 22 项的具体路径，确认符合目标设备允许写入的范围。
+
+```bash
+R="$I/runtime"
+test -s "$R/owner.bin"
+python3 - "$F" "$R/bdf.bin" <<'PY'
+from pathlib import Path
+import runpy, sys
+items = runpy.run_path(str(Path(sys.argv[1]) / 'scripts/addon-add-dir.py'))['read'](Path(sys.argv[2]))
+paths = [name for name, _, _ in items]
+print(*paths, sep='\n')
+assert len(paths) == len(set(paths)) == 22
+assert {'Wifi/amss.bin','Wifi/board.elf','Wifi/regdb.bin','Wifi/m3.bin'} <= set(paths)
+PY
+sha256sum "$R/bdf.bin" "$R/owner.bin"
+```
+
+## 6. 编译并打包
+
+先编内核和固件。首次构建需要拉取依赖。只改内核时可以复用同一版本的固件，配置片段变化后先重新执行 `defconfig`。
+
+```bash
+cd "$F"
+OUT="$UNIXNU_OUT/tb520fu/$OS/tb520fu_macos"
+./unixnu kernel --config "$CFG" 2>&1 | tee "$UNIXNU_OUT/kernel.log"
+./unixnu build package --config "$CFG"
+./unixnu build firmware --config "$CFG" 2>&1 | tee "$UNIXNU_OUT/firmware.log"
+test -s "$OUT/kernel/kernel.macho"
+FD="$U/Build/tb520fuPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+test "$(stat -c %s "$FD")" = 3145728
+```
+
+复现开发机的临时测试配置时，需限制 mobileactivationd、cryptexd 和天气启动。框架限制内核参数为 1000 字节，实测这一组合约 991 字节。下方在**独占的新检出目录**内暂时移除三项，结束时恢复。不要在多人共享或有未提交修改的设备树执行。
+
+```bash
+(
+  cd "$F"
+  git -C "$D" diff --exit-code HEAD -- board.toml
+  backup=$(mktemp "$TMPDIR/board.XXXXXX")
+  cp "$D/board.toml" "$backup"
+  trap 'cp "$backup" "$D/board.toml"' EXIT
+  sed -i '/"-noprogress",/d;/"offline-legacy-validate=1",/d;/"offline-legacy-pm=1",/d' "$D/board.toml"
+  ./unixnu payload --config "$CFG" --gpu-addon "$R/bdf.bin" \
+    --owner-trust-cache "$R/owner.bin" \
+    --kernel-arg deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,/System/Applications/Weather.app/Contents/MacOS/Weather
+  ./unixnu bootimg --config "$CFG"
+)
+git -C "$D" diff --exit-code HEAD -- board.toml
+```
+
+## 7. 验收产物
+
+先核对构建报告和文件摘要，再确认 FAT 内实际封入的内核、Data 种子、addon 和信任缓存与本轮输入一致。
+
+```bash
+IMG="$OUT/boot/boot.img"
+FAT="$OUT/payload/payload.img"
+python3 - "$OUT" "$I" <<'PY'
+from pathlib import Path
+import hashlib, json, sys
+out, inputs = map(Path, sys.argv[1:])
+boot = json.loads((out/'boot/boot.json').read_text())
+payload = json.loads((out/'payload/payload.json').read_text())
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+assert digest(out/'boot/boot.img') == boot['image_sha256']
+assert digest(out/'payload/payload.img') == payload['payload_sha256']
+assert digest(inputs/'data.dbr') == payload['data_ramdisk_sha256']
+args = payload['kernel_args']
+assert len(args.encode()) <= 1000
+assert {'vsync=120','platform-sleep=1','wifi=6','bt=4'} <= set(args.split())
+assert '/System/Applications/Weather.app/Contents/MacOS/Weather' in args
+print(len(args.encode()), 'bytes', boot['image_sha256'])
+PY
+P=::/EFI/UniXNU/Payloads
+mtype -i "$FAT" "$P/kernel.macho" | cmp - "$OUT/kernel/kernel.macho"
+mtype -i "$FAT" "$P/kernel.macho.gpuaddon" | cmp - "$R/bdf.bin"
+mtype -i "$FAT" "$P/kernel.macho.trustcache" | cmp - "$R/owner.bin"
+mtype -i "$FAT" "$P/scratch-data.img" | cmp - "$I/data.dbr"
+sha256sum "$IMG"
+printf '%s\n' "$IMG"
+```
+
+产物在 `build/tb520fu-dev/tb520fu/macos-27.3-26C5035r/tb520fu_macos/boot/boot.img`。个人输入不同会影响摘要，应与本轮 `boot.json` 比对。镜像含个人 Data 种子，不宜公开分享。
+
+## 8. 可选的临时引导
+
+构建到第 7 节即完成。只在已具备第 2 节条件、支持临时引导且明确允许 addon 写入的设备上继续。确认已保存工作并进入 fastboot。Windows 用户可先在 WSL 中将本轮镜像复制到 Windows 本地受控目录，再在安装了 Android Platform Tools 的 PowerShell 7 中运行以下命令。核对哈希和唯一目标设备后再执行最后一行。
+
+```powershell
+$image = Read-Host '输入 boot.img 的 Windows 完整路径'
+Get-FileHash -LiteralPath $image -Algorithm SHA256
+fastboot.exe devices
+$serial = Read-Host '输入已核对的目标序列号'
+fastboot.exe -s $serial boot $image
+```
+
+不执行刷写、擦除、切槽或初始化 Data。进入桌面后检查亮度、120 Hz 手写笔、Wi-Fi、蓝牙和睡眠唤醒。保持天气关闭。
+
+## 常见故障
+
+| 现象 | 首先检查 |
+| --- | --- |
+| LLVM 编译时进程被终止 | 查看可用内存和磁盘，降低 Ninja 并行度，保持单链接任务 |
+| 预链接失败或内核缓存哈希异常 | 核对 IPSW build、`kernelcache.decompressed` 摘要和 arm64e 探针 |
+| UEFI 找不到 tb520fu 配置或启动后找不到 payload | 核对 UEFI 提交、overlay、两份补丁和 3 MiB FD，重建固件及 bootimg |
+| 缺少 root policies | 核对目标系统和设备仓 `scripts/policies/`，先完成同一输出目录的内核构建 |
+| 固件校验失败、音频缺失或 Wi-Fi 无法初始化 | 核对本机 vendor 版本、WCN7850 三个输入、完整 addon 清单及 HAL 对应的 owner cache |
+| 参数超限或校验失败 | 查看 `payload.json`，排查重复参数和旧产物。停止引导，修正后重新生成 payload 和 bootimg |

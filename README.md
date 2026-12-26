@@ -1,48 +1,46 @@
-# UniXNU-TB520FU 适配进度
+# Lenovo TB520FU 上的 UniXNU macOS 27.3
 
-**Lenovo Yoga Tab Plus / YOGA Pad Pro（TB520FU，代号 `lapis`，SM8650）** 的干净 Format 2 UniXNU 设备仓库（目标系统：`macos-27.3-26C5035r`）。
+Lenovo Yoga Tab Plus / YOGA Pad Pro（TB520FU，`lapis`，骁龙 8 Gen 3）的 Format 2 设备仓。目标系统为 **macOS 27.3（26C5035r）**。天马屏真机已从 UFS 启动到桌面，默认 **120 Hz**。这是开发版本，仍有可导致整机卡死的问题。
 
-- **当前阶段**：4.2 显示与背光。已在真机验证双 KTZ8866 亮度调节、SM8650 DPU 直扫与硬件 VSync。
-- **当前分支**：`dev`（唯一开发分支；功能实机验证定稿并确认后才合入 `main`）
-- **最近更新**：2026-12-26
+**[构建指南](BUILD.md)** · [配套框架 dev](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/tree/dev) · [板级配置](board.toml) · [内核配置](configs/tb520fu_macos_defconfig) · [测试](tests/)
 
----
+## 真机进度
 
-## 适配进度总览
+下表以设备仓 `9e010f6` 和框架 `3de9aa3` 为基线。测试覆盖本机面板、系统版本和所列外设，其他硬件批次需单独核对。
 
-状态说明：`[x]` 已完成并验证 · `[~]` 进行中 · `[ ]` 未开始 · `[!]` 待排查/阻塞
+| 模块 | 已验证 | 限制和复测要点 |
+| --- | --- | --- |
+| 引导与存储 | UEFI、arm64e XNU、UFS、APFS、持久化 Data、桌面登录 | 需要已准备好的系统卷和匹配的 Data 环境。引导镜像不包含完整 macOS |
+| 显示和图形 | 2944×1840、双 KTZ8866 亮度滑块、硬件 VSync、Adreno 750 NativeMetal | 终端输入和滚动横纹已修复。**天气**启动或恢复窗口仍可能卡死整机，测试镜像限制其启动 |
+| 输入 | 触摸、主动笔、实体键、磁吸键盘和触控板 | 144 Hz 下主动笔失效，切回 120 Hz 恢复 |
+| 内置音频 | 六功放、CoreAudio HAL、音量和静音 | 保留功放保护与音量限制，未覆盖所有负载 |
+| 电池和调频 | 菜单栏电量、插拔充电状态、四域 EPSS、共享 L3 动态调频、19 路 CPU 温控 | 低功率 USB 供电下仍可能掉电，尚无用户可选功耗模式 |
+| 睡眠和唤醒 | 苹果菜单睡眠、电源键唤醒、计时、触摸和无线恢复 | 当前为浅睡眠。一次断电待机约 931 秒，两种粗估分别为 1.59 W 和 2.45 W，短时采样误差较大 |
+| WCN7850 Wi-Fi | 原生扫描、WPA2 连接、DHCP、无线 SSH、自动重连 | 两个广播 SSID 均已消除“隐藏的网络”误报。真实隐藏热点和 Wi-Fi 7 特性待实测。图标可在“系统设置 → 菜单栏”勾选 |
+| 蓝牙 | 原生搜索、配对、连接，W820NB 空间音频版立体声播放、麦克风、睡眠后自动重连 | mSBC 本机录音回放可辨人声，音质仍需改善，未验证真实通话 |
+| USB 和其他外设 | USB CDC 调试串口 | OTG、DP 外接显示、摄像头、传感器和振动未完成验收 |
 
-| 阶段 | 模块 / 功能 | 状态 | 当前说明 |
-| :---: | --- | :---: | --- |
-| 0 | Linux Mach-O 工具链 | `[x]` | `/opt/unixnu-linux` 已完成 `arm64e` 编译、重定位链接与 LZFSE 验收 |
-| 0 | Format 2 设备仓库骨架 | `[x]` | 已建立 `board.toml`、`soc/soc.toml`、`feeds.toml`、`configs/`，并通过 `./unixnu status --json` |
-| 0 | 上游依赖与子模块拉取 | `[x]` | `./unixnu fetch` 通过，已锁定 `unixnu.lock` |
-| 0 | 实机硬件与固件提取 | `[x]` | 从 `HA2437CC`（`ZUI_18.5.10.037_ST_260929`）提取实时 `live.dtb`/`live.dts`、GPT 分区几何、未修补 `uefi_b`/`dtbo_b`/`vendor_boot_b`/`xbl_b`；固件 SHA-256 校验 **271/274** 通过（缺 3 个可选 QNN/相机 DSP 库） |
-| 0 | IPSW 与 Apple SDK | `[x]` | `UniversalMac_27.3_26C5035r_Restore.ipsw` 提取 `kernelcache.decompressed` SHA-256 100% 匹配；`Xcode_26.6` 已提取 `MacOSX.sdk` 与 `iPhoneOS.sdk` |
-| 1 | 最小 XNU 内核编译与预链接 | `[x]` | 主机验证通过：`kernel.macho`（136M `arm64e MH_FILESET`，SHA-256 `ac23995e...`） |
-| 1 | UEFI 引导（`tb520fuPkg`） | `[x]` | 主机验证通过：唯一干净 `tb520fuPkg`（`uefi-sheng@66421cb7`），`SILICIUM_UEFI.fd` 精确 `0x300000` B（SHA-256 `80fead9c...`），48 内存区间 0 重叠 |
-| 1 | `payload.img` & `boot.img`（v4 `uefi-chunks`） | `[x]` | 主机验证通过（不含 Data seed）：`boot.img` `41,811,968 B`（~39.9 MiB，SHA-256 `670dd953...`），内嵌 `SILICIUM_UEFI.fd` + `live.dtb` + `kernel.macho` + `StaticTrustCache`，待实机 `fastboot boot` 首启测试 |
-| 1 | UFS / APFS 根挂载与进入桌面（GOP） | `[x]` | 保留 GOP 作为启动及直扫不适用时的显示路径。 |
-| 2 | GPU 加速（Adreno 750 + NativeMetal V2） | `[ ]` | 直接使用上游 `Adreno740` + `NativeMetal`（不复用旧仓库 32 个魔改补丁） |
-| 4.2 | 背光亮度（双 KTZ8866） | `[x]` | macOS 原生滑块实测通过。SE6 和 SE7 共用锁，仅修改两颗 `0x11` 的亮度寄存器，保留固件供电与偏压配置。 |
-| 4.2 | DPU 直扫与硬件 VSync | `[x]` | 原生 2944×1840 单层 BGRA，VIG0/1 共用帧地址。默认面板扫描与系统 VSync 均为 120 Hz，支持主动笔。 |
-| 3 | 触控与实体键（NT36532 / SPMI） | `[ ]` | 适配天马/BOE 固件与 `1840×2944` 右旋映射 |
-| 3 | 磁吸键盘与触控板（Pogo UART） | `[ ]` | `QUP2_SE2` (`0x888000`)；待核对 `GPIO 119` 与 `haptic_hv_l@5B` 的复用情况 |
-| 3 | 音量与音频（6× AW882xx + HAL） | `[ ]` | 双总线 6 功放 + 持久化 CoreAudio HAL（保护 `GPIO 72/73` 面板偏置） |
-| 3 | 电量显示与 SMC | `[ ]` | `10,200 mAh` PMIC GLINK `battmgr`，需过滤 `wls_tx`/`ucsi-source-psy-*` |
+### 第 4 阶段专项验收
+
+下表包含独立开发版的真机结果。**Iris33 仅在本地开发版通过所列测试**，[构建指南](BUILD.md) 锁定的设备版本不含视频编解码改动。未勾选项仍有功能待验收。
+
+| 阶段 | 专项 | 通过 | 范围 |
+| --- | --- | --- | --- |
 | 4 | CPUFreq / 功耗模式（8 核 `2+3+2+1`） | `[ ]` | 已接入四域 EPSS 和共享 L3 动态调频、19 路 CPU 温控，尚无用户可选功耗模式 |
-| 4 | 视频硬解（Iris33） | `[ ]` | 待接入 `vpu33_4v.mbn` |
+| 4 | 视频硬解/硬编（Iris33） | `[x]` | 已接入本地验证内嵌 `vpu33_4v.mbn`、`AppleAVD` 与 `VtParavirt`，实机验证 H.264/HEVC 720p/1080p/4K 硬编硬解与自动挂起恢复（Safari 沙盒限制及 10-bit/长播放待另验） |
 | 4 | USB-C / OTG / DP | `[ ]` | 单 DWC3 `0x0A600000` + PS5169 mux + WCD939x USBSS mux |
-| 4 | Wi-Fi 7 & 蓝牙（WCN7850） | `[ ]` | 原生 Wi-Fi 菜单、WPA2 和唤醒重连已验证，蓝牙原生搜索、配对、播放、麦克风电平和睡眠重连已验证，Wi-Fi 7 特性待验收 |
-| 5 | 传感器 / 自动旋转 / 相机 | `[ ]` | 以 `*lapis*.json` 实机配置为准 |
-| 5 | 睡眠唤醒与待机功耗 | `[ ]` | 已验证系统浅睡眠与电源键唤醒，睡眠计时已修复，浅睡时请求 CPU 和 L3 最低档，待测量待机功耗 |
-| 6 | 全源码可复现验收与合入 `main` | `[ ]` | 需实机验证通过并经确认后合入 |
 
----
+
+## 使用与开发边界
+
+- 仅在匹配的测试设备上临时引导。即便不刷写分区，启动后仍可能更新 Data 上的驱动和固件。请先备份，勿在未准备存储布局的平板上试启动。
+- 背光与音频共用 QUP1 SE6/SE7，访问需串行化。保持 GPIO 72/73 的面板偏压配置。GPIO 119 用作 Pogo TX 使能，勿同时用作振动复位。
+- 在 `dev` 开发并记录真机结果，验收后再考虑合入 `main`。外部输入放在仓库外的 `inputs/`，产物和日志放在 `build/`。不要提交设备身份、系统镜像、密钥或个人数据。
+- 优先核对 UniXNU、NativeMetal、其他在维护的设备移植和本机实时设备树。硬件参数不可直接套用到其他设备。
 
 ## 实机核实的硬件基线（`ZUI_18.5.10.037_ST_260929`）
 
-以下参数直接提取自实机 `qcom,lapis-qrd`（`HA2437CC`，slot `_b`）与实时设备树：
+以下参数来自测试机的实时设备树（`qcom,lapis-qrd`）。不同容量和批次须重新核对，切勿套用分区地址。
 
 - **SoC / CPU**：Qualcomm SM8650（`pineapple`），8 核 `2+3+2+1`
   - `cpu0-1`：`0xd80`（A520，最高 2.2656 GHz）
@@ -59,36 +57,8 @@
 - **触控 / 手写笔**：Novatek NT36532 SPI（`a90000.spi`）
 - **磁吸键盘 / 触控板**：3-pin Pogo UART `QUP2_SE2`（`0x888000`，`/dev/ttyHS1`），DT 引用 GPIO `10/11/173/198/171/119/180/200`
 - **电池**：`10,200 mAh`（PMIC GLINK `battmgr`）
-- **存储分区**：`userdata` (`sda16`) 在 4 KiB 逻辑扇区下 `first_lba=5972392`、`last_lba=60884986`
 
 ---
-
-## 已知待跟进问题
-
-- `live.dts` 中 `haptic_hv_l@5B`（`reset-gpio = 0x77`）与 `lenovo_kb`（`tx-en-gpios = 0x77`）均引用了 **GPIO 119** 且均处于启用状态，阶段 3 适配 Pogo 时需实机核实复用/互斥关系。
-- Linux 主机上 `./unixnu` 的 `--skip-setup` 与 `seed-data-grow` 依赖 macOS `hdiutil`，阶段 1 打包 Data seed 前需确定替代方案。
-- 阶段 0 未提取原厂 `boot_b`（实机当前 `boot_b` 已由 KSU 修补）与 3 个可选 QNN/相机 DSP 库（不影响当前移植目标）。
-
----
-
-## 基本用法
-
-在同级 `UniXNU` 工作树（`../dev`）下执行：
-
-```bash
-export UNIXNU_TOOLCHAIN=/opt/unixnu-linux
-export UNIXNU_OUT="$HOME/UniXNU-TB520FU/build/tb520fu-dev"
-./unixnu defconfig tb520fu_macos_defconfig -D ../tb520fu \
-  --os macos-27.3-26C5035r --config "$HOME/UniXNU-TB520FU/inputs/tb520fu/unixnu.local.toml"
-./unixnu status --json --os macos-27.3-26C5035r \
-  --config "$HOME/UniXNU-TB520FU/inputs/tb520fu/unixnu.local.toml"
-```
-
-## 仓库与参考原则
-
-- **分支策略**：所有开发、修复和验证均在 `dev` 进行；仅在功能明确实现、实机验证通过且确认无需再更改后合入 `main`。
-- **代码来源优先级**：优先使用上游 `UniXNU` 与 `NativeMetal`，其次参考 `UniXNU-tb710fu`、`SteamOS-ARM-Port-TB520FU`、`android_device_lenovo_TB520FU`、`proprietary_vendor_lenovo_TB520FU` 及 `onepluspad-2pro-macos`；已弃用旧仓库仅作最低优先级只读兜底参考。
-- **目录整洁**：构建输出、日志与临时文件统一放入工作区 `build/`，外部输入统一放入 `inputs/`，严禁污染 Git 仓库。
 
 ## 天马 NT36532 刷新率
 
