@@ -36,6 +36,14 @@ int main()
     k.report(r);
     assert(!r[0] && !r[2] && r[8] == 4);
 
+    const uint8_t brightness[] = {0x12,4,0x70,0,0x6f,0};
+    k.update(brightness, sizeof(brightness));
+    k.report(r);
+    assert(r[8] == 24);
+    k.fn = true;
+    k.report(r);
+    assert(!r[8] && r[2] == 0x3e && r[3] == 0x3f);
+
     Pad pad{};
     uint8_t touch[] = {0x13,6,0,0x11,30,40,90,0,0x21,100,50,90,0};
     const uint8_t lift[] = {0x13,1,0};

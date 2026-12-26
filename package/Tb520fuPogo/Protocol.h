@@ -259,6 +259,8 @@ struct Keyboard {
             } else if (u == 0xe2) rep[8] |= 1;
             else if (u == 0xea) rep[8] |= 2;
             else if (u == 0xe9) rep[8] |= 4;
+            else if (u == 0x70) rep[8] |= 8;
+            else if (u == 0x6f) rep[8] |= 16;
             else if (u == 0x393) { rep[0] |= 8; add(0x2c); }
             else if (u == 0x38e) { rep[0] |= 9; add(0x14); }
         }
