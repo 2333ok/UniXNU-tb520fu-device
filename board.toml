@@ -157,6 +157,8 @@ kernel_args = [
   "gpu-power=9",
   "gpu-metal=1",
   "gpu-addon=1",
+  "adsp=2",
+  "audio=4",
   "gpu-stock-dvfs=1",
   "-noprogress",
 ]
@@ -196,5 +198,6 @@ unique_chip_id = "required"
 owned_memory_size = "0x180000000"
 owned_memory_excluded_ranges = 64
 owned_memory_outside_ranges = 64
+owned_memory_outside_reserved = ["0xd0000000:0x10000"]
 packed_data_ramdisk = true
 persistent_data = true

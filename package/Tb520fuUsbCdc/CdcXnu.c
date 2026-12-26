@@ -35,6 +35,9 @@
 void tb710fu_cdc_start(void);
 extern int vsnprintf(char *, size_t, const char *, va_list) __printflike(3, 0);
 extern void native_tb520fu_gop_display_start(void);
+extern uint32_t tb710fu_rpmh_irq_update(uintptr_t, uint32_t, uint32_t);
+extern void tb710fu_adsp_report(void);
+extern void tb520fu_audio_report(void);
 extern void tb520fu_gop_display_report(void);
 extern void tb710fu_a750_start(void);
 extern void tb710fu_a750_report(void);
@@ -304,7 +307,7 @@ static int cdc_power_rails(struct tb710fu_cdc_xnu *x)
         // completion IRQ must be enabled before the first request.
         cdc_step("rpmh-irq", "rpmh-irq");
         const unsigned irq_offset = 0xd00u + layout.irq_enable;
-        cdc_write(x->rsc, irq_offset, cdc_read(x->rsc, irq_offset) | (1u << 2));
+        if (tb710fu_rpmh_irq_update(x->rsc + irq_offset, 4, 4) == UINT32_MAX) ok = 0;
     }
 
     for (unsigned i = 0; i < TB710FU_CDC_PHY_RAIL_COUNT && ok; ++i) {
@@ -355,7 +358,7 @@ static int cdc_power_rails(struct tb710fu_cdc_xnu *x)
         // Clear TCS 2 IRQ enable after one-time USB rail bring-up so the shared
         // APPS RSC SPI 5 line is not left armed for subsequent polling voters.
         const unsigned irq_offset = 0xd00u + layout.irq_enable;
-        cdc_write(x->rsc, irq_offset, cdc_read(x->rsc, irq_offset) & ~(1u << 2));
+        tb710fu_rpmh_irq_update(x->rsc + irq_offset, 4, 0);
         IOLockUnlock(tcs_lock);
     }
     IOFreeData(db, TB710FU_USB_CMD_DB_BYTES);
@@ -679,7 +682,7 @@ static unsigned cdc_verb(const char *verb)
         NULL, "edl", "reboot", "bootloader", "recovery", "ps",
         "help", "ls", "cat", "stat", "ioreg", "disp", "frame", "gpu",
         "bl", "input", "wifi", "type", "cpu", "tail", "power", "cores",
-        "threads", "iris", "ssh"
+        "threads", "iris", "ssh", "audio"
     };
     for (unsigned id = 1u; id < sizeof(names) / sizeof(names[0]); ++id) {
         const char *name = names[id];
@@ -883,6 +886,7 @@ static void cdc_shell_help(void)
 {
     cdc_log("TB520FU CDC SHELL: commands\n");
     cdc_log("  help        this text\n");
+    cdc_log("  audio      ADSP and speaker status\n");
     cdc_log("  disp        GopDisplay clients/swaps/transfers/retires\n");
     cdc_log("  gpu         A750 GPU bringup & submission status\n");
     cdc_log("  ssh         dev USB SSH transport (loopback only)\n");
@@ -918,6 +922,10 @@ static void cdc_exec_pending_cmd(void)
     } else if (cmd == 13u) {
         cdc_log("TB520FU CDC: cmd=gpu\n");
         tb710fu_a750_report();
+        return;
+    } else if (cmd == 25u) {
+        tb710fu_adsp_report();
+        tb520fu_audio_report();
         return;
     } else if (cmd == 24u) {
         tb520fu_ssh_request(gRxArg);

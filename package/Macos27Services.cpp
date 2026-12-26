@@ -29,6 +29,8 @@ extern "C" IOService *native_aes_allocate(void);
 extern "C" void tb520fu_ethernet_probe(void);
 extern "C" void tb520fu_touch_start(void);
 extern "C" void tb520fu_keys_start(void);
+extern "C" void tb520fu_audio_meta_init(void) __asm__("__GLOBAL__sub_I_Tb520fuAudioService.cpp");
+extern "C" void tb520fu_audio_start(void);
 extern "C" void tb520fu_pogo_start(void);
 extern "C" void tb710fu_a750_prepare_firmware(void);
 extern "C" void native_tb520fu_gop_display_start(void);
@@ -314,6 +316,7 @@ extern "C" void native_tb520fu_services_start(void)
         return;
     }
     tb520fu_aks_meta_init();
+    tb520fu_audio_meta_init();
     if (aesParentOk) tb520fu_aes_meta_init();
     OSReturn status = OSMetaClass::postModLoad(handle);
     if (status != kOSReturnSuccess) {
@@ -360,6 +363,7 @@ extern "C" void native_tb520fu_services_start(void)
     tb520fu_touch_start();
     tb520fu_keys_start();
     tb520fu_pogo_start();
+    tb520fu_audio_start();
 
     tb520fu_ethernet_probe();
 #if defined(XNU_TB520FU_CDC) && XNU_TB520FU_CDC
