@@ -852,12 +852,12 @@ void btWorker(void *, wait_result_t)
     auto processUartRx = [&](bool deliverToTty) -> bool {
         if (deliverToTty) {
             gVscShim.drainRx(deliverShimRx);
-            if (gVscShim.rxSpace() < sizeof(buf)) return false;
+            if (gVscShim.rxSpace() < sizeof(buf) + 1) return false;
         }
         uint32_t rxLen = 0;
         (void)tb_bt_geni_read(&gGeni, buf, sizeof(buf), &rxLen);
         if (!rxLen) return false;
-        uint8_t filtered[256];
+        uint8_t filtered[257];
         size_t filtLen = 0;
         for (uint32_t i = 0; i < rxLen; ++i) {
             const uint8_t b = buf[i];
@@ -878,7 +878,21 @@ void btWorker(void *, wait_result_t)
                 }
             }
             const uint8_t value = gVscShim.filterRxByte(gVscShim.rxFramer, b, deliverToTty);
-            if (deliverToTty) filtered[filtLen++] = value;
+            if (!deliverToTty) continue;
+            // Hold the opcode low byte until the high byte arrives, even across FIFO reads.
+            const auto &frame = gVscShim.rxFramer;
+            if (frame.hdr[0] == 4 && frame.hdr[1] == 0x0f && frame.hdr[2] == 4) {
+                if (frame.pos == 6) continue;
+                if (frame.pos == 0) {
+                    uint8_t low = frame.hdr[5];
+                    if (value == 4 && gVscShim.pendingVoice && low == gVscShim.pendingVoice) {
+                        low = low == 0x3d ? 0x28 : 0x29;
+                        gVscShim.pendingVoice = 0;
+                    }
+                    filtered[filtLen++] = low;
+                }
+            }
+            filtered[filtLen++] = value;
         }
         if (deliverToTty && filtLen) {
             // A short TTY receive leaves the suffix queued, in wire order.

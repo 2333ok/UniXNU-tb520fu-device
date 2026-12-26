@@ -4,7 +4,7 @@
 // unmodified macOS bluetoothd + BlueTool over the WCN7850 GENI UART.
 // Provenance: adapted from breezeczz/UniXNU-caihong package/PadBluetoothHciShim.inc.
 //
-// All standard Bluetooth Classic + LE Core HCI commands (OGF != 0x3f), ACL,
+// Legacy voice commands are translated to enhanced HCI. ACL,
 // SCO, and ISO packets pass transparently to the WCN7850 controller.
 // Broadcom/Apple vendor-specific commands (OGF == 0x3f, opcodes 0xfc00..0xffff)
 // and 0x0c5a/0x0c5b (Default Erroneous Data Reporting) are answered locally with
@@ -12,8 +12,10 @@
 // the WCN7850 radio without userspace modifications.
 #pragma once
 
+#ifdef KERNEL
 #include <IOKit/IOLib.h>
 #include <libkern/libkern.h>
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -40,6 +42,11 @@ struct Tb520fuBtVscShim {
     bool leFeatPatched;
     bool allowLe2mPhy;
 
+    static constexpr uint16_t kNoHandle = 0xffff;
+    uint16_t wbsHandle;
+    bool bcmWideband;
+    uint8_t pendingVoice;
+    uint8_t scoMtu;
     uint32_t vscCount;
     uint32_t vscUnique;
     uint16_t vscOpcodes[24];
@@ -82,6 +89,9 @@ struct Tb520fuBtVscShim {
         rxHead = 0;
         rxLen = 0;
         rxFramer = {};
+        wbsHandle = kNoHandle;
+        bcmWideband = false;
+        pendingVoice = scoMtu = 0;
         leFeatPatched = false;
         hasRandomAddress = false;
         leSanitizedCount = 0;
@@ -232,9 +242,16 @@ struct Tb520fuBtVscShim {
         const uint8_t event = ev[1];
         if (event == 0x0eu && len >= 7u && ev[6] == 0) {
             const uint16_t op = uint16_t(ev[4]) | (uint16_t(ev[5]) << 8);
+            if (op == 0x1005 && len >= 10) scoMtu = ev[9];
             if (op == 0x2005u) hasRandomAddress = true;
             if (op == 0x0c03u) hasRandomAddress = false;
         }
+        if (event == 0x05 && len >= 7 && !ev[3]) {
+            if ((ev[4] | ((ev[5] & 15u) << 8)) == wbsHandle) wbsHandle = kNoHandle;
+            bcmWideband = false;
+        }
+        if (event == 0x2c && len >= 20)
+            printf("TB520FU BT: voice complete status=%u air=%u\n", ev[3], ev[19]);
         if (event == 0x03u && len >= 14u) {
             /* Connection Complete: status, handle(2), bdaddr(6), link_type, encryption_enabled */
             ++classicConnects;
@@ -481,6 +498,58 @@ struct Tb520fuBtVscShim {
         }
     }
 
+    // Voice translation adapted from onepluspad-2pro-macos 0743ce5f, ErhaiBtHciShim.h.
+    // Copyright (c) 2026 breezeczz and yzddmr6. BSD-2-Clause-Patent.
+    // bluetoothd of macOS 27.3 has no enhanced synchronous command. It expects a controller that codes the air side
+    // itself - CVSD, or mSBC once 0xfdd0 07 04 enabled it for the link - and exchanges 16-bit linear PCM (Voice_Setting
+    // 0x0060) over HCI. A legacy command cannot ask WCN7850 for that: it names neither mSBC nor the data path. Rewrites the
+    // one in txBuf, with the values of Linux net/bluetooth/hci_conn.c hci_enhanced_setup_sync; Data_Path 0 is HCI, whose
+    // Transport_Unit_Size is 0 (Core Spec Vol 4 Part E 7.1.45, 7.1.46).
+    void enhanceScoCmd(uint16_t opcode)
+    {
+      const bool accept = opcode == 0x0429u;
+      const size_t link = accept ? 6u : 2u;   // BD_ADDR or Connection_Handle, before the fields both commands share
+      if ((opcode != 0x0428u && !accept) || txBuf[3] != link + 15u) return;
+      uint8_t legacy[21];
+      for (size_t i = 0; i < link + 15u; ++i) legacy[i] = txBuf[4u + i];
+      const uint8_t *f = legacy + link;       // bandwidths (8), Max_Latency (2), Voice_Setting (2), effort, Packet_Type (2)
+      const uint16_t handle = uint16_t(legacy[0] | (legacy[1] & 0x0fu) << 8);
+
+      struct Coding { uint8_t air, host; uint16_t hostBytesPerSecond; };
+      Coding coding;
+      switch (f[10] & 0x03u) {                // Air_Coding_Format
+      case 0x00u:
+        if (bcmWideband || (accept ? wbsHandle != kNoHandle : wbsHandle == handle)) coding = {0x05u, 0x04u, 32000u};
+        else coding = {0x02u, 0x04u, 16000u};
+        break;
+      case 0x03u: coding = {0x03u, 0x03u, 8000u}; break;
+      default:    return;                     // u-law and A-law air coding: no enhanced equivalent in hci_conn.c
+      }
+
+      const size_t plen = link + 57u;
+      for (size_t i = 0; i < plen; ++i) txBuf[4u + i] = 0u;
+      txBuf[1] = accept ? 0x3eu : 0x3du;
+      txBuf[3] = uint8_t(plen);
+      for (size_t i = 0; i < link; ++i) txBuf[4u + i] = legacy[i];
+      uint8_t *e = txBuf + 4u + link;
+      for (size_t i = 0; i < 8u; ++i) e[i] = f[i];
+      e[8] = e[13] = coding.air;              // Transmit/Receive_Coding_Format
+      e[18] = e[20] = 60u;                    // Transmit/Receive_Codec_Frame_Size
+      e[22] = e[26] = uint8_t(coding.hostBytesPerSecond & 0xffu);
+      e[23] = e[27] = uint8_t(coding.hostBytesPerSecond >> 8);   // Input/Output_Bandwidth
+      e[30] = e[35] = coding.host;            // Input/Output_Coding_Format
+      e[40] = e[42] = 16u;                    // Input/Output_Coded_Data_Size
+      e[44] = e[45] = 2u;                     // Input/Output_PCM_Data_Format: two's complement
+      e[52] = f[8];
+      e[53] = f[9];                           // Max_Latency
+      e[54] = f[13];
+      e[55] = f[14];                          // Packet_Type
+      e[56] = f[12];                          // Retransmission_Effort
+      pendingVoice = txBuf[1];
+      printf("TB520FU BT: voice setup air=%u host=%u\n", coding.air, coding.host);
+      txHave = txNeed = 4u + plen;
+    }
+
     void recordVsc(uint16_t opcode, uint8_t plen) {
         ++vscCount;
         bool seen = false;
@@ -496,7 +565,7 @@ struct Tb520fuBtVscShim {
     }
 
     bool handleVsc(uint16_t opcode, const uint8_t *params, uint8_t plen) {
-        (void)params;
+
         recordVsc(opcode, plen);
         uint8_t ev[32];
         size_t evLen = 0;
@@ -516,6 +585,34 @@ struct Tb520fuBtVscShim {
         case 0x0c5b:
             ev[2] = 4;
             evLen = 7;
+            break;
+        case 0xfd02: // BD_VSC_ENA_WBS, see Tb710fuInput/Opd2515BtProto.h
+        case 0xfc7e:
+            ev[2] = 4;
+            evLen = 7;
+            if (plen == 0 || plen > 3) ev[6] = 0x12;
+            else bcmWideband = params[0] != 0;
+            break;
+        case 0xfc1c:
+        case 0xfc1e:
+            ev[2] = 4;
+            evLen = 7;
+            if (plen != 5) ev[6] = 0x12;
+            break;
+        case 0xfdd0:
+            ev[2] = 4;
+            evLen = 7;
+            ev[6] = 1;
+            if (plen == 5 && params[0] == 7 && params[1] == 4) {
+                const uint16_t handle = params[3] | ((params[4] & 15u) << 8);
+                if (params[2]) wbsHandle = handle;
+                else if (wbsHandle == handle) wbsHandle = kNoHandle;
+                ev[6] = 0;
+                ev[2] = 6;
+                ev[7] = 7;
+                ev[8] = 4;
+                evLen = 9;
+            }
             break;
         case 0xfc79:
             ev[2] = 10;
@@ -632,6 +729,10 @@ struct Tb520fuBtVscShim {
                     return 0;
                 }
                 sanitizeStandardCmd(opcode, txBuf + 4, txBuf[3]);
+                enhanceScoCmd(opcode);
+            } else if (txBuf[0] == 3 && (!txBuf[3] || (scoMtu && txBuf[3] > scoMtu))) {
+                txHave = txNeed = 0;
+                return 2;
             }
             txReady = true;
             return 1;
