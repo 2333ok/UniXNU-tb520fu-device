@@ -295,6 +295,12 @@ paths[1].write_bytes(bytes(data))
     })
 
     gen_publish = make_compile_view(out, adreno / 'NativeAdrenoPublish.cpp', {
+        '#include "NativeAdrenoUserClient.h"':
+            '#include "NativeAdrenoUserClient.h"\n#include "LapisSurfacePrefault.h"',
+        '        NativeAdrenoPreparedImport prepared{};':
+            '        if (!kernel_ && bits && request.bytes <= limit)\n'
+            '            lapisSurfacePrefault(name_, request.address, request.bytes);\n'
+            '        NativeAdrenoPreparedImport prepared{};',
         'extern "C" void sheng_sched_note_gpu_client_thread(void) __attribute__((weak_import));\n': '',
         '        if(is_submit &&\n'
         '           !status && !connection->kernel_ && !isRenderServer(connection->name_,sizeof(connection->name_)) &&\n'
