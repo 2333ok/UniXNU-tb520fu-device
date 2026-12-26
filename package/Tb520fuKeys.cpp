@@ -9,7 +9,17 @@
 #define TB520FU_SPMI_BARRIER() __asm__ volatile("dmb osh" ::: "memory")
 #include "Tb520fuKeys.h"
 
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include "ArmCpuSleep.h"
+#include "LapisStandby.h"
+extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *);
+extern "C" volatile struct armcpu_sleep_stats armcpu_sleep_stats;
+extern "C" unsigned lapis_wake_ready;
+extern "C" void lapis_wifi_standby(bool);
+extern "C" void lapis_backlight_standby(bool);
 namespace {
+IOService *keysDevice;
 using namespace tb520fu_keys;
 
 struct KeysProfile {
@@ -20,6 +30,7 @@ struct KeysProfile {
     static unsigned descriptorBytes() { return sizeof(tb520fu_keys::descriptor); }
     static void configure(IOService *device)
     {
+        keysDevice=device;
         device->setProperty("Product", "TB520FU Physical Keys");
         device->setProperty("Transport", "SPMI");
         device->setProperty("PrimaryUsagePage", 1, 32);
@@ -42,6 +53,8 @@ struct Window {
     }
 };
 
+#include "LapisStandby.inc"
+
 void run()
 {
     // live.dts qcom,spmi@c42d000, bus 0 EE 0. Only map the observer slice for EE 0.
@@ -61,11 +74,23 @@ void run()
         IOLog("TB520FU keys: HID initialization failed\n");
         return;
     }
+    armWake(arbiter,keys.pon);
+    unsigned promote=0;
     State state{};
     state.reset();
     Report sent{};
     for (;;) {
         IOSleep(15);
+        if (__atomic_exchange_n(&resumed,0,__ATOMIC_ACQ_REL)) {
+            state.reset();
+            if (__atomic_load_n(&byPower,__ATOMIC_ACQUIRE)) promote=15;
+        }
+        if (promote) {
+            if (promote==15 || promote==1)
+                if (auto *root=IOService::getPMRootDomain())
+                    root->requestUserActive(keysDevice,"PowerButton");
+            --promote;
+        }
         uint8_t raw = 0;
         Report next{};
         if (sk_sample(&arbiter, &keys, &raw)) {

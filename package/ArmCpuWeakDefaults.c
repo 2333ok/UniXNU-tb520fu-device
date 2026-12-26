@@ -7,7 +7,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-__attribute__((weak, visibility("hidden"))) void (*arm64_platform_sleep_hook)(int boot_cpu) = 0;
 __attribute__((weak, visibility("hidden"))) int (*arm64_platform_idle_enter_hook)(
     void *cpu_id, int no_local_timer, int (*migrate_local_timers)(void)) = 0;
 __attribute__((weak, visibility("hidden"))) void (*arm64_platform_idle_resume_hook)(void *cpu_id) = 0;

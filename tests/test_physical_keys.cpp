@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <cassert>
+#include "../package/LapisStandby.h"
 #include <cstring>
 #define TB520FU_SPMI_READ32(p) (*(p))
 #define TB520FU_SPMI_WRITE32(p, v) (*(p) = (v))
@@ -9,6 +10,13 @@
 using namespace tb520fu_keys;
 int main()
 {
+    LapisWakeFilter wake{};
+    assert(!wake.sample(true,true) && !wake.sample(true,true));
+    assert(!wake.sample(false,false) && !wake.sample(true,true));
+    assert(!wake.sample(true,false) && !wake.sample(true,true));
+    assert(!wake.sample(false,true) && !wake.sample(true,true));
+    assert(wake.sample(true,true));
+
     // Every descriptor item uses a one-byte value except End Collection.
     unsigned count = 0, size = 0, bits = 0;
     for (unsigned i = 0; i < sizeof(descriptor);) {

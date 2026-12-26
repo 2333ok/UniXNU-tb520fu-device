@@ -243,7 +243,7 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
         f'#define TB520FU_WIFI_SET_CUR_MED_VA {int(bindings["__ZN19IONetworkController16setCurrentMediumEPK15IONetworkMedium"], 16):#x}ULL\n'
     )
 
-    includes = [out_dir, aks_dir, aes_dir, tree / 'build/storage-abi/include',
+    includes = [out_dir, tree / 'drivers/ArmCpu', aks_dir, aes_dir, tree / 'build/storage-abi/include',
                 tree / '.cache/xnu-work/osfmk', tree / '.cache/xnu-work/libkern',
                 tree / '.cache/xnu-work/bsd']
     base_flags = ['-include', str(osx)]
