@@ -687,6 +687,11 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         if source.count(before) != 1:
             raise SystemExit('NativeLegacyDisplay.cpp perf anchor changed: ' + before.split('\n')[0])
         source = source.replace(before, after, 1)
+    # Publish only the mode that survived the physical counter check.
+    read = 'unsigned hz=120;PE_parse_boot_argn("vsync",&hz,sizeof(hz));'
+    if source.count(read) != 3:
+        raise SystemExit('GOP refresh hooks changed')
+    source = 'extern "C" unsigned lapis_refresh_hz();\n' + source.replace(read, 'unsigned hz=lapis_refresh_hz();')
     return source
 
 
@@ -801,6 +806,7 @@ def main():
         (traits_h.with_suffix('.c'), c_rec, []),
         (device / 'package/GopDisplayStart.cpp', cpp_rec, ['-include', str(osx)]),
         (device / 'package/Tb520fuBacklight/Backlight.cpp', cpp_rec, ['-include', str(osx)]),
+        (device / 'package/LapisRefresh.cpp', cpp_rec, ['-include', str(osx)]),
         (device / 'package/LapisVblank.cpp', cpp_rec, ['-include', str(osx)]),
         (device / 'package/GopDisplaySupport.cpp', cpp_rec, ['-include', str(osx)]),
     ):

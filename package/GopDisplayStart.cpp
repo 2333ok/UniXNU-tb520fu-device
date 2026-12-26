@@ -24,6 +24,7 @@
 #include "OriginalLegacyFramebufferABI.h"
 
 extern kmod_info_t g_kernel_kmod_info;
+extern "C" void lapis_prepare_refresh();
 extern "C" void tb520fu_gop_meta_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 extern "C" IOService *native_legacy_display_allocate(void);
 extern "C" void tb710fu_a750_start(void);
@@ -292,6 +293,7 @@ void gopDisplayRun(bool skipSettle)
         resources->release();
         return;
     }
+    lapis_prepare_refresh();
     attach_gop_device_tree(provider);
 
     IOService *display = native_legacy_display_allocate();

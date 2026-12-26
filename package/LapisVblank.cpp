@@ -5,6 +5,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <kern/clock.h>
 #include <mach/mach_time.h>
+extern "C" unsigned lapis_refresh_hz();
 
 extern "C" IOReturn armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 extern "C" IOReturn armcpu_spi_mask(uint32_t, bool);
@@ -40,7 +41,7 @@ void interrupt(void *)
     if (lastEdge) __atomic_store_n(&period, now - lastEdge, __ATOMIC_RELAXED);
     lastEdge = now;
     __atomic_fetch_add(&edges, 1, __ATOMIC_RELAXED);
-    // Keep macOS at 60 Hz when firmware scans at 120 Hz.
+    // Deliver every second edge at 60 Hz, every physical edge at 120 or 144 Hz.
     if (now - __atomic_load_n(&lastSent, __ATOMIC_RELAXED) < minInterval) return;
     __atomic_store_n(&lastSent, now, __ATOMIC_RELEASE);
     __atomic_fetch_add(&sent, 1, __ATOMIC_RELAXED);
@@ -61,7 +62,8 @@ extern "C" int sheng_dpu_vblank_register(void (*cb)(void *), void *context)
         map->release();
         return -1;
     }
-    nanoseconds_to_absolutetime(12500000, &minInterval);
+    const unsigned rate=lapis_refresh_hz();
+    nanoseconds_to_absolutetime(750000000ull/rate,&minInterval);
     mdp = regs;
     owner = context;
     signalEdge = cb;
