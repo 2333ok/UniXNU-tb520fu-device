@@ -12,6 +12,7 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
 #include <kern/thread.h>
+#include <kern/task.h>
 #include <libkern/OSKextLib.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
@@ -295,6 +296,10 @@ const OSMetaClass *iface_getMetaClass(const void *)
 SInt32 iface_performCommand(void *self, void *controller, unsigned long cmd, void *arg0, void *arg1)
 {
     if (cmd == TB_SIOCSA80211 || cmd == TB_SIOCGA80211) {
+        // Direct ioctl writes must not bypass the user client's SET policy.
+        if (cmd == TB_SIOCSA80211 &&
+            IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
+            return EPERM;
         int (*request)(unsigned long, void *) = gWifiRequest;
         return request && arg1 ? request(cmd, arg1) : ENXIO;
     }
@@ -433,9 +438,6 @@ bool wifi_start(void *self, IOService *provider)
     Tb520fuWifiNetObj *obj = reinterpret_cast<Tb520fuWifiNetObj *>(self);
     IOService *svc = reinterpret_cast<IOService *>(self);
     tb520fu_wifi_mac(obj->mac);
-    printf("TB520FU WifiNet: start MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
-           obj->mac[0], obj->mac[1], obj->mac[2], obj->mac[3], obj->mac[4], obj->mac[5]);
-
     typedef bool (*BaseStartFn)(void *, IOService *);
     if (!familySlot<BaseStartFn>(kSlotStart)(self, provider)) {
         printf("TB520FU WifiNet: base IONetworkController::start failed\n");
