@@ -111,6 +111,7 @@ static_assert(sizeof(driver_available_event) == 0x9c &&
               "26C5035r driver availability event");
 
 static IOLock *lock;
+static bool sleeping,parked;
 static bool power=true,pending,leave,requested,notify,online,joining;
 static Profile queued, remembered;
 static unsigned backoff;
@@ -243,7 +244,7 @@ static int associate(const apple80211req &rq)
     } else if (lapis_pbkdf(lapissta::wifiSha1(),a.key_length,a.key,p.length,p.ssid,4096,32,p.pmk))
         return EINVAL;
     Guard guard;
-    if (!power) return ENETDOWN;
+    if (!power || sleeping) return ENETDOWN;
     if (pending || joining) return EBUSY;
     retry=0;
     lapissta::eraseBytes(&remembered,sizeof remembered);
@@ -280,7 +281,7 @@ static int set(apple80211req &rq)
         uint32_t in[32]={};
         if (rq.req_type==kScanReq && rq.req_len && copy_in(rq,in,sizeof in)) return EFAULT;
         Guard guard;
-        if (!power) return ENETDOWN;
+        if (!power || sleeping) return ENETDOWN;
         cursor=beaconCursor=0;
         if (in[13]!=kScanTypeCached || !count) requested=true;
         return 0;
@@ -289,7 +290,7 @@ static int set(apple80211req &rq)
         Guard guard;
         ++leaves;
         retry=0;
-        if (power) lapissta::eraseBytes(&remembered,sizeof remembered);
+        if (power && !sleeping) lapissta::eraseBytes(&remembered,sizeof remembered);
         leave=true; pending=false;
         lapissta::eraseBytes(&queued,sizeof queued);
         return 0;
@@ -435,6 +436,10 @@ Action next(bool busy,bool associated,Profile &p,uint64_t now)
     Action action=None;
     {
         Guard guard;
+        if (sleeping) {
+            parked=!busy;
+            return busy?Leave:None;
+        }
         if (!started) started=now;
         if (!busy && power && !pending && pulse<sizeof(offsets)/sizeof(*offsets)
             && now-started>=offsets[pulse]) {
@@ -550,6 +555,26 @@ void down(bool unexpected,unsigned reason)
     post_event(kEvSsidChanged,nullptr,0);
     post_event(kEvBssidChanged,nullptr,0);
 }
+// As in TB710FU 33959fa, keep teardown on the resident worker.
+// Save the requested radio state separately from the temporary park.
+static bool standby(bool entering)
+{
+    if (!lock) return false;
+    Guard guard;
+    if (sleeping==entering) return false;
+    sleeping=entering;
+    parked=false;
+    requested=notify=false;
+    if (entering) {
+        pending=false;
+        lapissta::eraseBytes(&queued,sizeof queued);
+        retry=0;
+    } else {
+        requested=power;
+        retry=power && remembered.length ? 1 : 0;
+    }
+    return true;
+}
 void report()
 {
     if (!lock) return;
@@ -582,4 +607,23 @@ extern "C" int lapis_user_request(unsigned long cmd,void *data,void *buf,uint32_
     reply->req_val=rq.req_val;
     reply->req_len=rq.req_len;
     return rc;
+}
+
+extern "C" void lapis_wifi_standby(bool entering)
+{
+    if (!air::standby(entering)) return;
+    if (entering) {
+        for (unsigned n=0;n<100;++n) {
+            {
+                air::Guard guard;
+                if (air::parked) return;
+            }
+            IOSleep(10);
+        }
+        IOLog("lapis standby: WiFi park timeout\n");
+    } else {
+        bool enabled;
+        { air::Guard guard; enabled=air::power; }
+        if (enabled) air::post_driver_available(true);
+    }
 }

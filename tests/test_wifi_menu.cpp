@@ -33,6 +33,7 @@ namespace lapissta { const void *wifiSha1(){return nullptr;} }
 int lapis_pbkdf(const void *,size_t n,const void *p,size_t sn,const void *s,size_t it,size_t len,void *out) {
  return !PKCS5_PBKDF2_HMAC_SHA1((const char*)p,n,(const unsigned char*)s,sn,it,len,(unsigned char*)out);
 }
+static void IOSleep(unsigned) {assert(!held);}
 #include "handlers.inc"
 int main(){
  using namespace air;
@@ -81,6 +82,9 @@ int main(){
  unsigned powerMsg[6]={1,1,0};rq.req_len=sizeof powerMsg;
  assert(!lapis_user_request(setCmd,&rq,powerMsg,sizeof powerMsg));
  assert(next(false,false,p,30000)==Leave);
+ assert(standby(true) && next(false,false,p,30100)==None && parked);
+ assert(standby(false) && !air::power && !requested && !retry);
+ assert(next(false,false,p,30200)==None);
  rq.req_type=kScanReq;rq.req_len=0;
  assert(lapis_user_request(setCmd,&rq,nullptr,0)==ENETDOWN);
  rq.req_type=kPower;rq.req_len=sizeof powerMsg;powerMsg[2]=1;
@@ -95,5 +99,14 @@ int main(){
  memset(a.network.key,7,32);
  assert(!lapis_user_request(setCmd,&rq,&a,sizeof a));
  assert(next(false,false,p,35000)==Join && p.pmk[31]==7);
+ remember(p);
+ finish(true,b.bssid,0);
+ assert(standby(true) && !standby(true));
+ assert(next(true,true,p,36000)==Leave);
+ down(false,0);
+ assert(next(false,false,p,37000)==None && parked);
+ assert(standby(false) && !standby(false));
+ assert(next(false,false,p,38000)==Scan);
+ assert(next(false,false,p,42000)==Join && p.pmk[31]==7);
  puts("Apple80211 scan / WPA2 / reconnect / leave passed");
 }
