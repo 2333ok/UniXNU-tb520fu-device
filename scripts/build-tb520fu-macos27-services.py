@@ -4,7 +4,7 @@
 Compiles upstream AppleKeyStoreState and SoftwareAES (with deferred IOKit
 metaclass constructors and dynamic IOAESAccelerator parent binding), plus
 AppleKeyStoreHooks.cpp, Tb520fuEthernet.cpp, BootWatchdogPolicy.c, and
-Macos27Services.cpp.
+Macos27Services.cpp and the Tianma NT36532 finger driver.
 """
 import hashlib
 import importlib.util
@@ -218,6 +218,9 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
                 tree / '.cache/xnu-work/bsd']
     base_flags = ['-include', str(osx)]
     sources = [
+        (device / 'package/Tb520fuTouch/TouchProtocol.c', base_flags, bsd_rec),
+        (device / 'package/Tb520fuTouch/Touch.cpp', base_flags + [
+            '-I', str((tree / 'components.toml').resolve().parent / 'drivers/Adreno740')], cpp_rec),
         (aks_dir / 'NativeKeyStoreEvents.cpp', base_flags, cpp_rec),
         (gen_aes, base_flags + ['-DNATIVE_AES_DARWIN26=1'], cpp_rec),
         (device / 'package/AppleKeyStoreHooks.cpp', base_flags, cpp_rec),
