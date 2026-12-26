@@ -10,70 +10,26 @@
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include "Level.h"
-#include "BitI2c.h"
+#include "../LapisQup1.h"
+
+IOLock *lapis_qup::lock()
+{
+    static IOLock *shared;
+    IOLock *value = __atomic_load_n(&shared, __ATOMIC_ACQUIRE);
+    if (value) return value;
+    auto *fresh = IOLockAlloc();
+    if (!fresh) return nullptr;
+    if (__atomic_compare_exchange_n(&shared, &value, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return fresh;
+    IOLockFree(fresh);
+    return value;
+}
 
 namespace {
 using namespace lapis_bl;
 using namespace lapis_i2c;
 
-struct Bus {
-    IOMemoryMap *mapping = nullptr;
-    volatile uint32_t *pin[2] = {};
-    uint32_t cfg[2], out[2], owner[2];
-    BitI2c master;
-
-    static void store(volatile uint32_t *p, uint32_t v)
-    {
-        *p = v;
-        __asm__ volatile("dmb osh" ::: "memory");
-    }
-
-    void drive(unsigned i, bool release)
-    {
-        // Output latch stays at zero. Release by disabling output.
-        store(pin[i], owner[i] | (release ? 3u : (1u << 9)));
-    }
-
-    bool open(unsigned sda)
-    {
-        auto *mem = IODeviceMemory::withRange(0xf100000ull + sda * 4096, 8192);
-        if (!mem) return false;
-        auto *map = mem->map(kIOMapAnywhere | kIOMapInhibitCache);
-        mem->release();
-        if (!map) return false;
-        for (unsigned i = 0; i < 2; ++i) {
-            pin[i] = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress() + i * 4096);
-            cfg[i] = pin[i][0];
-            if (cfg[i] == UINT32_MAX) { map->release(); return false; }
-            owner[i] = (cfg[i] & (1u << 11)) ? 1u << 12 : 0;
-            out[i] = pin[i][1] & 2;
-        }
-        mapping = map;
-        for (unsigned i = 0; i < 2; ++i) {
-            drive(i, true);
-            store(pin[i] + 1, 0);
-        }
-        master.configure({this,
-            [](void *c, bool r) { static_cast<Bus *>(c)->drive(0, r); },
-            [](void *c, bool r) { static_cast<Bus *>(c)->drive(1, r); },
-            [](void *c) { return bool(static_cast<Bus *>(c)->pin[0][1] & 1); },
-            [](void *c) { return bool(static_cast<Bus *>(c)->pin[1][1] & 1); },
-            [](void *, unsigned us) { IODelay(us); }}, 4, 200);
-        IODelay(5);
-        return true;
-    }
-
-    ~Bus()
-    {
-        if (!mapping) return;
-        for (unsigned i = 0; i < 2; ++i) {
-            drive(i, true);
-            store(pin[i] + 1, out[i]);
-            store(pin[i], cfg[i]);
-        }
-        mapping->release();
-    }
-
+struct Bus : lapis_qup::Bus {
     bool read(Dac &v)
     {
         uint8_t lo = TB520FU_KTZ8866_REG_LSB, hi = TB520FU_KTZ8866_REG_MSB;
@@ -101,7 +57,7 @@ bool fault;
 Result transfer(unsigned target)
 {
     Bus bus[2];
-    if (!bus[0].open(56) || !bus[1].open(60)) return Result::unavailable;
+    if (!bus[0].open(0) || !bus[1].open(1)) return Result::unavailable;
     return apply(bus, target, current);
 }
 
@@ -145,7 +101,7 @@ static bool add_brightness_range(OSDictionary *parameters, const char *name,
 extern "C" void lapis_backlight_register(IOService *display)
 {
     if (pairLock) return;
-    pairLock = IOLockAlloc();
+    pairLock = lapis_qup::lock();
     if (!pairLock) return;
     IOLockLock(pairLock);
     Result result = transfer(0);
