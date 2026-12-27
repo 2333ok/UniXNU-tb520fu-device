@@ -17,6 +17,7 @@
 #include "ArmCpuSleep.h"
 
 extern "C" {
+int tb710fu_adsp_has_fatal(void);
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 void tb520fu_otg_ucsi_update(int connected, int usb, int partner, uint32_t status) __attribute__((weak_import));
 void tb520fu_smc_update(bool present, bool external, int32_t voltage_mv);
@@ -168,7 +169,7 @@ class Tb520fuBattery : public IOPMPowerSource {
     }
 
     void pump() {
-        if (!wasUp || !link) return;
+        if (!wasUp || !link || tb710fu_adsp_has_fatal()) return;
         uint8_t out[24];
         if (!bmNext(&bm, out)) return;
         // A refused send gets the same bounded timeout as a lost reply.
@@ -180,14 +181,44 @@ class Tb520fuBattery : public IOPMPowerSource {
         if (symbol) setPSProperty(symbol, value ? kOSBooleanTrue : kOSBooleanFalse);
         OSSafeReleaseNULL(symbol);
     }
-    void publish() {
-        BatterySample s = {};
-        if (!bmSample(&bm, &s)) {
-            if (bm.cycles <= 3)
-                printf("TB520FU battery: incomplete cycle mask=%x errors=%u timeouts=%u\n",
-                       bm.valid, bm.errors, bm.timeouts);
-            return;
+    void reportCounters() {
+        setProperty("LapisBatteryErrors", bm.errors, 32);
+        setProperty("LapisBatteryTimeouts", bm.timeouts, 32);
+        setProperty("LapisBatteryCycle", bm.cycles, 32);
+    }
+    void reportTelemetry(bool valid) {
+        // Do not turn a lost transport into a fabricated empty or unplugged
+        // battery. IOPMPowerSource and SMC keep the last good sample.
+        if (!valid) {
+            setProperty("LapisBatteryTelemetryValid", kOSBooleanFalse);
+            removeProperty("LapisCapacityHundredths");
+            removeProperty("LapisBatteryStatus");
+            previous = {};
         }
+        setProperty("LapisBatteryLinkUp", wasUp ? kOSBooleanTrue : kOSBooleanFalse);
+        setProperty("LapisAdspFailed", tb710fu_adsp_has_fatal() ? kOSBooleanTrue : kOSBooleanFalse);
+        for (unsigned i = BmVoltage; i < BmFields; ++i) {
+            if (valid && (bm.valid & (1u << i))) setProperty(meterName(i), bm.value[i], 32);
+            else removeProperty(meterName(i));
+        }
+        reportCounters();
+        if (valid) setProperty("LapisBatteryTelemetryValid", kOSBooleanTrue);
+    }
+    static const char *meterName(unsigned field) {
+        // Preserve wire bits, including signed currents and firmware sentinels.
+        // No PD, power or charging decisions are inferred from these values.
+        static const char *const names[] = {
+            "LapisVoltageUV", "LapisCurrentRaw", "LapisChargeCounterUAH", "LapisFullUAH",
+            "LapisBatteryTempRaw", "LapisChargeType", "LapisChargeControlLimitUA",
+            "LapisChargeControlMaxUA", "LapisUsbType", "LapisUsbAdapterType",
+            "LapisUsbVoltageUV", "LapisUsbCurrentRaw", "LapisUsbCurrentMaxUA", "LapisUsbInputLimitUA"
+        };
+        static_assert(sizeof(names) / sizeof(names[0]) == BmFields - BmVoltage, "battery property names");
+        static_assert(sizeof(bmProperty) / sizeof(bmProperty[0]) == BmFields && BmFields <= 32,
+                      "battery property table and validity mask");
+        return names[field - BmVoltage];
+    }
+    void publish(const BatterySample &s) {
         meterGap(s);
         setBatteryInstalled(true);
         setCurrentCapacity(s.percent);
@@ -201,24 +232,7 @@ class Tb520fuBattery : public IOPMPowerSource {
         setTimeRemaining(0xffff);
         setProperty("LapisCapacityHundredths", bm.value[BmCapacity], 32);
         setProperty("LapisBatteryStatus", bm.value[BmStatus], 32);
-        // Preserve wire bits, including signed currents and firmware sentinels.
-        // No PD, power or charging decisions are inferred from these values.
-        static const char *const names[] = {
-            "LapisVoltageUV", "LapisCurrentRaw", "LapisChargeCounterUAH", "LapisFullUAH",
-            "LapisBatteryTempRaw", "LapisChargeType", "LapisChargeControlLimitUA",
-            "LapisChargeControlMaxUA", "LapisUsbType", "LapisUsbAdapterType",
-            "LapisUsbVoltageUV", "LapisUsbCurrentRaw", "LapisUsbCurrentMaxUA", "LapisUsbInputLimitUA"
-        };
-        static_assert(sizeof(names) / sizeof(names[0]) == BmFields - BmVoltage, "battery property names");
-        static_assert(sizeof(bmProperty) / sizeof(bmProperty[0]) == BmFields && BmFields <= 32,
-                      "battery property table and validity mask");
-        for (unsigned i = BmVoltage; i < BmFields; ++i) {
-            if (bm.valid & (1u << i)) setProperty(names[i - BmVoltage], bm.value[i], 32);
-            else removeProperty(names[i - BmVoltage]);
-        }
-        setProperty("LapisBatteryErrors", bm.errors, 32);
-        setProperty("LapisBatteryTimeouts", bm.timeouts, 32);
-        setProperty("LapisBatteryCycle", bm.cycles, 32);
+        reportTelemetry(true);
         const int32_t mv = (bm.valid & (1u << BmVoltage)) ? static_cast<int32_t>(bm.value[BmVoltage] / 1000u) : 0;
         tb520fu_smc_update(true, s.external, mv);
         updateStatus();
@@ -230,7 +244,16 @@ class Tb520fuBattery : public IOPMPowerSource {
     }
     void handle(int result) {
         if (result == BmAnswer || result == BmCycleDone) request->cancelTimeout();
-        if (result == BmCycleDone) publish();
+        BatterySample sample = {};
+        const bool online = wasUp && __atomic_load_n(&channelUp, __ATOMIC_ACQUIRE) &&
+                            !tb710fu_adsp_has_fatal();
+        const int action = bmTelemetry(&bm, result, online, &sample);
+        if (action == BmPublish) publish(sample);
+        else if (action == BmInvalidate) reportTelemetry(false);
+        else if (action == BmDropOptional) {
+            removeProperty(meterName(bm.cursor - 1));
+            reportCounters();
+        }
         pump();
     }
 
@@ -247,12 +270,13 @@ class Tb520fuBattery : public IOPMPowerSource {
                 self->ucsiPending = 0;
                 self->ucsi = {};
                 self->reportUcsi();
-                self->bm = {};
-                self->previous = {};
+                bmDisconnect(&self->bm);
                 self->wasUp = false;
+                self->reportTelemetry(false);
             }
-            if (up && !self->wasUp) {
+            if (up && !self->wasUp && !tb710fu_adsp_has_fatal()) {
                 self->wasUp = true;
+                self->reportTelemetry(false);
                 uint8_t enable[28];
                 bmSubscribe(enable);
                 tb710fu_power_link_send(self->link, enable, sizeof enable);

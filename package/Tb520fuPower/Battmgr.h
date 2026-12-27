@@ -127,3 +127,29 @@ static inline int bmSample(const Battmgr *b, BatterySample *s)
     s->critical = !s->external && s->percent <= 2;
     return 1;
 }
+
+/* Preserve the last complete sample while its replacement is in progress.
+ * Invalidate as soon as a required reply fails. Optional fields remain
+ * independent, and only a completed cycle can restore validity. */
+enum { BmKeep, BmInvalidate, BmDropOptional, BmPublish };
+static inline int bmTelemetry(const Battmgr *b, int result, int online, BatterySample *s)
+{
+    if (!online) return BmInvalidate;
+    if (result == BmCycleDone) return bmSample(b, s) ? BmPublish : BmInvalidate;
+    if (result != BmAnswer) return BmKeep;
+    if (b->cursor <= BmVoltage) {
+        const unsigned answered = (1u << b->cursor) - 1;
+        if ((b->valid & answered) != answered ||
+            (b->cursor == BmVoltage && !bmSample(b, s))) return BmInvalidate;
+    } else if (!(b->valid & (1u << (b->cursor - 1)))) {
+        return BmDropOptional;
+    }
+    return BmKeep;
+}
+
+/* Drop partially received replies across a channel generation. Counters
+ * describe this boot, so a reconnect cannot conceal a failure. */
+static inline void bmDisconnect(Battmgr *b)
+{
+    b->cursor = b->inFlight = b->pending = b->valid = 0;
+}

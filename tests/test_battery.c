@@ -39,6 +39,42 @@ static int cycle(Battmgr *b, BatterySample *s, unsigned present, unsigned cap,
     return bmSample(b, s);
 }
 
+static void telemetry(void)
+{
+    Battmgr b = {0};
+    BatterySample s = {0};
+    uint8_t msg[24];
+    assert(cycle(&b, &s, 1, 5600, 1, 1, -1));
+    assert(bmTelemetry(&b, BmCycleDone, 1, &s) == BmPublish);
+    assert(bmTelemetry(&b, BmNotified, 1, &s) == BmKeep);
+    Battmgr partial = b;
+    partial.cursor = BmVoltage;
+    partial.inFlight = 1;
+    partial.valid = (1u << BmVoltage) - 1;
+    assert(bmTelemetry(&partial, BmAnswer, 1, &s) == BmKeep);
+    assert(bmTelemetry(&partial, bmTimeout(&partial), 1, &s) == BmDropOptional);
+    assert(partial.timeouts == 1 && partial.cursor == BmVoltage + 1);
+    assert(bmTelemetry(&b, BmCycleDone, 0, &s) == BmInvalidate);
+    b.pending = 1;
+    assert(bmNext(&b, msg));
+    assert(bmTelemetry(&b, bmTimeout(&b), 1, &s) == BmInvalidate);
+    assert(b.timeouts == 1 && b.cycles == 1);
+    assert(bmNext(&b, msg));
+    bmDisconnect(&b);
+    assert(!b.pending && !b.inFlight && !b.cursor && !b.valid);
+    assert(bmReceive(&b, msg, sizeof msg) == BmIgnored);
+    assert(bmTelemetry(&b, BmIgnored, 0, &s) == BmInvalidate);
+    assert(!cycle(&b, &s, 1, 5600, 1, 1, BmStatus));
+    assert(bmTelemetry(&b, BmCycleDone, 1, &s) == BmInvalidate);
+    assert(b.errors == 1 && b.timeouts == 1 && b.cycles == 2);
+    assert(!cycle(&b, &s, 1, 10001, 1, 1, -1));
+    assert(bmTelemetry(&b, BmCycleDone, 1, &s) == BmInvalidate);
+    assert(cycle(&b, &s, 1, 5700, 1, 1, BmUsbCurrent));
+    assert(bmTelemetry(&b, BmCycleDone, 1, &s) == BmPublish);
+    assert(s.percent == 57 && s.charging && !(b.valid & (1u << BmUsbCurrent)));
+    assert(b.errors == 2 && b.timeouts == 1 && b.cycles == 4);
+}
+
 int main(void)
 {
     Battmgr b = {0};
@@ -93,5 +129,6 @@ int main(void)
         assert(bmNext(&b, msg));
     }
     assert(!b.pending && b.cursor == BmPresent);
+    telemetry();
     puts("Battery protocol and state tests passed");
 }
