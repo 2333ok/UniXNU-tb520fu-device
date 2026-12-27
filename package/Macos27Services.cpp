@@ -365,7 +365,8 @@ extern "C" void native_tb520fu_services_start(void)
                              "trustd,airportd,bluetoothd,wifip2pd,audiomxd,pboard,LockScreen,"
                              "gamecontrollerd,appstored,storeaccountd,storedownloadd,appstoreagent,"
                              "akd,accountsd,appleaccountd,amsaccountsd,amsengagementd,commerce,"
-                             "nsurlsessiond,App Store,System Settings,cloudd,fairplayd,"
+                             "nsurlsessiond,App Store,System Settings,AppleIDSettings,"
+                             "FamilySettings,FollowUpSettingsExtension,cloudd,fairplayd,"
                              "fairplaydeviceidentityd,adid,apsd,identityservicesd,applekeystored,"
                              "coreauthd,ctkd,keybagd,cdpd,followupd,itunescloudd,familycircled,"
                              "sharingd,installd,secd,loginwindow,WindowServer");

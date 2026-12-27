@@ -34,6 +34,7 @@ namespace {
 OSData *gSerialData = nullptr;
 OSData *gMlbData = nullptr;
 OSData *gUdidData = nullptr;
+OSData *gWifiMacData = nullptr;
 IORegistryEntry *gDtRoot = nullptr;
 IORegistryEntry *gDtChosen = nullptr;
 
@@ -92,6 +93,9 @@ void ensureIdentityDerived()
     if (!gUdidData) {
         gUdidData = OSData::withBytes(tb520fu_id_udid, TB520FU_UDID_LEN + 1u);
     }
+    if (!gWifiMacData) {
+        gWifiMacData = OSData::withBytes(tb520fu_id_rom, TB520FU_ROM_LEN);
+    }
     __atomic_store_n(&tb520fu_id_ready, 1u, __ATOMIC_RELEASE);
 }
 
@@ -107,31 +111,41 @@ extern "C" void tb520fu_identity_init(void)
 
     IORegistryEntry *dtRoot = IORegistryEntry::fromPath("/", gIODTPlane);
     IORegistryEntry *dtChosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
-    gDtRoot = dtRoot;
-    gDtChosen = dtChosen;
+    IOPlatformExpert *platform = IOService::getPlatform();
+    IORegistryEntry *peDevice = platform ? platform->getProvider() : nullptr;
 
-    if (dtRoot) {
-        if (!dtRoot->getProperty("serial-number") && gSerialData) {
-            dtRoot->setProperty("serial-number", gSerialData);
+    /* Populate real IORegistry property tables BEFORE arming gDtRoot/gDtChosen
+     * fallback pointers (otherwise getProperty() triggers unixnu_dt_property_fallback()
+     * and thinks the properties are already stored, leaving userspace IORegistry empty). */
+    auto stampRoot = [](IORegistryEntry *entry) {
+        if (!entry) return;
+        if (gSerialData) {
+            entry->setProperty("serial-number", gSerialData);
         }
-        if (!dtRoot->getProperty("mlb-serial-number") && gMlbData) {
-            dtRoot->setProperty("mlb-serial-number", gMlbData);
+        if (gMlbData) {
+            entry->setProperty("mlb-serial-number", gMlbData);
         }
-        if (!dtRoot->getProperty(kIOPlatformSerialNumberKey)) {
-            if (OSString *s = OSString::withCString(tb520fu_id_serial)) {
-                dtRoot->setProperty(kIOPlatformSerialNumberKey, s);
-                s->release();
-            }
+        if (OSString *s = OSString::withCString(tb520fu_id_serial)) {
+            entry->setProperty(kIOPlatformSerialNumberKey, s);
+            s->release();
         }
+    };
+    stampRoot(dtRoot);
+    if (peDevice && peDevice != dtRoot) {
+        stampRoot(peDevice);
     }
-    if (dtChosen && gUdidData) {
-        if (!dtChosen->getProperty("unique-device-id")) {
+    if (dtChosen) {
+        if (gUdidData) {
             dtChosen->setProperty("unique-device-id", gUdidData);
-        }
-        if (!dtChosen->getProperty("unique-device-id-string")) {
             dtChosen->setProperty("unique-device-id-string", gUdidData);
         }
+        if (gWifiMacData) {
+            dtChosen->setProperty("mac-address-wifi0", gWifiMacData);
+        }
     }
+
+    __atomic_store_n(&gDtRoot, dtRoot, __ATOMIC_RELEASE);
+    __atomic_store_n(&gDtChosen, dtChosen, __ATOMIC_RELEASE);
 
     printf("TB520FU Identity: serial=%s mlb=%s udid=%s rom=%02x:%02x:%02x:%02x:%02x:%02x\n",
            tb520fu_id_serial, tb520fu_id_mlb, tb520fu_id_udid,
@@ -199,7 +213,9 @@ unixnu_dt_property_fallback(const IORegistryEntry *entry, const char *key, const
     if (!entry || !key || __atomic_load_n(&tb520fu_id_ready, __ATOMIC_ACQUIRE) == 0u) {
         return nullptr;
     }
-    if (entry == gDtRoot || OSDynamicCast(IOPlatformExpertDevice, entry)) {
+    IORegistryEntry *dtRoot = __atomic_load_n(&gDtRoot, __ATOMIC_ACQUIRE);
+    IORegistryEntry *dtChosen = __atomic_load_n(&gDtChosen, __ATOMIC_ACQUIRE);
+    if ((dtRoot && entry == dtRoot) || OSDynamicCast(IOPlatformExpertDevice, entry)) {
         if (strcmp(key, "serial-number") == 0 && gSerialData) {
             __atomic_fetch_add(&tb520fu_id_fallback_hits, 1u, __ATOMIC_RELAXED);
             return gSerialData;
@@ -209,10 +225,14 @@ unixnu_dt_property_fallback(const IORegistryEntry *entry, const char *key, const
             return gMlbData;
         }
     }
-    if (entry == gDtChosen) {
+    if (dtChosen && entry == dtChosen) {
         if ((strcmp(key, "unique-device-id") == 0 || strcmp(key, "unique-device-id-string") == 0) && gUdidData) {
             __atomic_fetch_add(&tb520fu_id_fallback_hits, 1u, __ATOMIC_RELAXED);
             return gUdidData;
+        }
+        if (strcmp(key, "mac-address-wifi0") == 0 && gWifiMacData) {
+            __atomic_fetch_add(&tb520fu_id_fallback_hits, 1u, __ATOMIC_RELAXED);
+            return gWifiMacData;
         }
     }
     return nullptr;

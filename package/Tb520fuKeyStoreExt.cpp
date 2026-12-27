@@ -1451,7 +1451,7 @@ __attribute__((noinline)) int32_t refKeyCreate(IOExternalMethodArguments *args, 
     if (metaBuf.alloc(sizeof(RefKeyMeta)) != kRcSuccess) return kRcNoMemory;
     memset(metaBuf.data, 0, sizeof(RefKeyMeta));
     RefKeyMeta &meta = *reinterpret_cast<RefKeyMeta *>(metaBuf.data);
-    bool hasKt = false, hasBc = false, hasEd = false;
+    bool hasKt = false, hasBc = false, hasEd = false, hasAd = false;
     uint8_t edTag = 0;
     DerSlice edBody{};
     if (!reqInt(inDer, "kt", hasKt, meta.keyType) || !hasKt ||
@@ -1460,12 +1460,23 @@ __attribute__((noinline)) int32_t refKeyCreate(IOExternalMethodArguments *args, 
         !derDictLookup(inDer.data, inDer.len, "ed", hasEd, edTag, edBody, meta.edTlv)) {
         return kRcBadArgument;
     }
+    if (!hasEd) {
+        if (!derDictLookup(inDer.data, inDer.len, "ad", hasAd, edTag, edBody, meta.edTlv)) {
+            return kRcBadArgument;
+        }
+        hasEd = hasAd;
+    }
     if (meta.keyType == 0) {
         deferToSymmetric = true;
         return kRcSuccess;
     }
-    if (hasEd && (edTag != 0x04 || meta.edTlv.len > kMaxRefKeyEdBytes)) return kRcBadArgument;
-    if (hasEd && !refKeyUseIsUnconstrained(edBody)) return kRcUnsupportedMode;
+    if (hasEd) {
+        if ((edTag != 0x04 && edTag != 0x31) || meta.edTlv.len > kMaxRefKeyEdBytes) {
+            return kRcBadArgument;
+        }
+        const DerSlice &aclCheck = (edTag == 0x31) ? meta.edTlv : edBody;
+        if (!refKeyUseIsUnconstrained(aclCheck)) return kRcUnsupportedMode;
+    }
     if (!ensureCoreCrypto()) return kRcUnsupported;
 
     ccec_const_cp_t cp = nullptr;
