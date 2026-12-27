@@ -13,6 +13,7 @@
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include "ArmCpuSleep.h"
 #include "LapisStandby.h"
+#include "Tb520fuPower/PowerTrace.h"
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *);
 extern "C" volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 extern "C" unsigned lapis_wake_ready;

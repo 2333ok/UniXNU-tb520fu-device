@@ -8,6 +8,7 @@ static unsigned resumed, byPower;
 
 static void prepareSleep()
 {
+    lapis_power::trace.prepare(armcpu_sleep_stats.entries + 1, lapis_power::ticks());
     wakeFilter={};
     __atomic_store_n(&byPower,0,__ATOMIC_RELEASE);
 }
@@ -22,6 +23,7 @@ static int powerPressed(uint32_t intid)
 }
 static void restoreKeys()
 {
+    lapis_power::trace.restore(lapis_power::ticks());
     __atomic_store_n(&resumed,1,__ATOMIC_RELEASE);
 }
 static const armcpu_sleep_board platform={prepareSleep,powerPressed,restoreKeys,nullptr,0,nullptr,0};

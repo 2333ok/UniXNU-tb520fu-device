@@ -33,6 +33,7 @@ struct QcomUcsi {
     int state, init_command;
     uint32_t buffer_bytes, version, cci, status, rdo, polls, polling, changes, errors;
     uint16_t features;
+    uint32_t status_reads;   /* successful GET_CONNECTOR_STATUS responses */
     int change_pending, change_read;   /* a connector change seen; its status was read and the change waits for its acknowledge */
     int connected, partner, usb, status_valid;   /* the last GET_CONNECTOR_STATUS */
 };
@@ -71,6 +72,7 @@ static inline uint64_t ucsi_enable_changes(const struct QcomUcsi *u) {
 }
 static inline void ucsi_parse_status(struct QcomUcsi *u, const uint8_t *message, uint32_t length) {
     /* UCSI_CONSTAT: connected bit 19, partner flag USB bit 21, partner type bits 31:29. */
+    ++u->status_reads;
     u->status = ucsi_get32(message);
     u->rdo = length >= 8 ? ucsi_get32(message + 4) : 0;
     u->connected = (u->status >> 19) & 1;

@@ -12,8 +12,8 @@
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSSymbol.h>
 #include "Tb710fuPowerLink.h"
-#include "Battmgr.h"
-#include "QcomUcsi.h"
+#include "ChargeTrace.h"
+#include <libkern/libkern.h>
 #include "ArmCpuSleep.h"
 
 extern "C" {
@@ -22,6 +22,9 @@ extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 void tb520fu_otg_ucsi_update(int connected, int usb, int partner, uint32_t status) __attribute__((weak_import));
 void tb520fu_smc_update(bool present, bool external, int32_t voltage_mv);
 }
+
+namespace lp = lapis_power;
+lp::Trace lapis_power::trace = {};
 
 namespace {
 constexpr uint32_t kRequestMs = 2000, kRefreshMs = 15000, kRing = 16, kMessage = 560;
@@ -39,6 +42,8 @@ class Tb520fuBattery : public IOPMPowerSource {
     uint32_t ringHead = 0, ringCount = 0;
     volatile uint32_t channelUp = 0, channelChanged = 0, channelLost = 0;
     bool wasUp = false, published = false;
+    lp::History history = {};
+    lp::Connector connector = {};
     Battmgr bm = {};
     QcomUcsi ucsi = {};
     uint32_t ucsiPending = 0;
@@ -80,6 +85,9 @@ class Tb520fuBattery : public IOPMPowerSource {
         Tb520fuBattery *self = static_cast<Tb520fuBattery *>(context);
         if (!up) {
             IOSimpleLockLock(self->ringLock);
+            const uint64_t now = lp::ticks();
+            lp::trace.hit(lp::LinkDown, now);
+            if (self->ringCount) lp::trace.hit(lp::RingDrop, now, self->ringCount);
             self->ringHead = self->ringCount = 0;
             IOSimpleLockUnlock(self->ringLock);
             __atomic_store_n(&self->channelLost, 1u, __ATOMIC_RELEASE);
@@ -94,12 +102,14 @@ class Tb520fuBattery : public IOPMPowerSource {
         const uint32_t owner = le32(data);
         if (owner != BmOwner && owner != QCOM_UCSI_OWNER) return;
         IOSimpleLockLock(self->ringLock);
+        const uint64_t now = lp::ticks();
+        lp::receive(lp::trace, owner, data, length, now);
         if (self->ringCount < kRing && length <= kMessage) {
             auto &slot = self->ring[(self->ringHead + self->ringCount) % kRing];
             memcpy(slot.data, data, length);
             slot.length = length;
             self->ringCount++;
-        }
+        } else lp::trace.hit(lp::RingDrop, now);
         IOSimpleLockUnlock(self->ringLock);
         self->inbox->interruptOccurred(nullptr, nullptr, 0);
     }
@@ -127,7 +137,10 @@ class Tb520fuBattery : public IOPMPowerSource {
         if (!wasUp || length < 12 || ucsi.state == kUcsiFailed) return;
         const uint32_t opcode = ucsi_get32(data + 8);
         if (opcode == kUcsiOpNotify) {
-            if (ucsiPending || ucsi.polling || ucsi.state != kUcsiReady) return;
+            if (ucsiPending || ucsi.polling || ucsi.state != kUcsiReady) {
+                lp::trace.hit(lp::UcsiBusy, lp::ticks());
+                return;
+            }
         } else {
             if (!ucsiPending || opcode != ucsiPending) return;
             if (opcode == kUcsiOpRead && length != 64 && length != QCOM_UCSI_MAX_MESSAGE) return;
@@ -144,7 +157,12 @@ class Tb520fuBattery : public IOPMPowerSource {
         uint8_t out[QCOM_UCSI_MAX_MESSAGE];
         const uint32_t changes = ucsi.changes;
         const bool firstStatus = !ucsi.status_valid;
+        const uint32_t reads = ucsi.status_reads;
+        const int connected = ucsi.connected;
         const uint32_t n = ucsi_receive(&ucsi, data, length, out);
+        const uint64_t now = lp::ticks();
+        connector.observe(lp::trace, ucsi, opcode == kUcsiOpRead, reads, !firstStatus, connected, now);
+        if (ucsi.changes != changes) lp::trace.hit(lp::ChangeAck, now);
         sendUcsi(out, n);
         if (ucsi.status_valid && tb520fu_otg_ucsi_update) {
             tb520fu_otg_ucsi_update(ucsi.connected, ucsi.usb, ucsi.partner, ucsi.status);
@@ -158,6 +176,7 @@ class Tb520fuBattery : public IOPMPowerSource {
         Tb520fuBattery *self = OSDynamicCast(Tb520fuBattery, owner);
         if (!self || !self->wasUp) return;
         if (self->ucsiPending) {
+            lp::trace.hit(lp::Timeout, lp::ticks());
             self->ucsiPending = 0;
             self->ucsi.state = kUcsiFailed;
             self->ucsi.status_valid = 0;
@@ -173,6 +192,7 @@ class Tb520fuBattery : public IOPMPowerSource {
         uint8_t out[24];
         if (!bmNext(&bm, out)) return;
         // A refused send gets the same bounded timeout as a lost reply.
+        if (!bm.cursor) history.begin(lp::trace, lp::ticks());
         tb710fu_power_link_send(link, out, sizeof out);
         request->setTimeoutMS(kRequestMs);
     }
@@ -194,6 +214,7 @@ class Tb520fuBattery : public IOPMPowerSource {
             removeProperty("LapisCapacityHundredths");
             removeProperty("LapisBatteryStatus");
             previous = {};
+            history.last = {};
         }
         setProperty("LapisBatteryLinkUp", wasUp ? kOSBooleanTrue : kOSBooleanFalse);
         setProperty("LapisAdspFailed", tb710fu_adsp_has_fatal() ? kOSBooleanTrue : kOSBooleanFalse);
@@ -202,6 +223,7 @@ class Tb520fuBattery : public IOPMPowerSource {
             else removeProperty(meterName(i));
         }
         reportCounters();
+        reportTrace();
         if (valid) setProperty("LapisBatteryTelemetryValid", kOSBooleanTrue);
     }
     static const char *meterName(unsigned field) {
@@ -218,7 +240,63 @@ class Tb520fuBattery : public IOPMPowerSource {
                       "battery property table and validity mask");
         return names[field - BmVoltage];
     }
+    // Only publish from the normal battery work loop. No extra GLINK requests.
+    void reportReading(const char *key, const lp::Reading &r) {
+        if (!r.tick) { removeProperty(key); return; }
+        char text[384];
+        snprintf(text, sizeof text, "entry=%u tick=%llu start=%llu cycle=%u valid=%x temp=%d limit=%u max=%u "
+                 "uv=%u ua=%d usbUV=%u usbUA=%d icl=%u external=%u status=%08x rdo=%08x",
+                 r.entry, (unsigned long long)r.tick, (unsigned long long)r.started, r.cycle, r.valid, (int32_t)r.temperature,
+                 r.limit, r.maximum, r.voltage, (int32_t)r.current, r.usbVoltage, (int32_t)r.usbCurrent,
+                 r.usbLimit, r.external, r.status, r.rdo);
+        setProperty(key, text);
+    }
+    void reportTrace() {
+        const auto &t = lp::trace;
+        char text[256];
+        static const char *const keys[] = {
+            "LapisTraceIpcc", "LapisTraceLpassGlink", "LapisTracePmicRx", "LapisTraceRingDrop",
+            "LapisTraceLinkDown", "LapisTraceBatteryNotify", "LapisTraceUsbNotify",
+            "LapisTraceRefresh", "LapisTraceUcsiNotify",
+            "LapisTraceUcsiBusy", "LapisTraceConnectorCci", "LapisTraceStatus", "LapisTraceAttach",
+            "LapisTraceDetach", "LapisTraceChangeAck", "LapisTraceUcsiTimeout", "LapisTraceStartGet",
+            "LapisTraceCrossSleep", "LapisTraceSample"
+        };
+        static_assert(sizeof(keys)/sizeof(keys[0]) == lp::EventCount, "event labels");
+        for (unsigned i = 0; i < lp::EventCount; ++i) {
+            const auto &c = t.events[i];
+            snprintf(text, sizeof text, "entry=%u pre=%u restore=%u total=%u first=%llu last=%llu",
+                     t.entry, c.before, c.restored, __atomic_load_n(&c.total, __ATOMIC_RELAXED),
+                     (unsigned long long)__atomic_load_n(&c.first, __ATOMIC_RELAXED),
+                     (unsigned long long)__atomic_load_n(&c.last, __ATOMIC_RELAXED));
+            setProperty(keys[i], text);
+        }
+        snprintf(text, sizeof text, "entry=%u sleep=%llu wake=%llu changes=%u cci=%08x",
+                 t.entry, (unsigned long long)t.sleep, (unsigned long long)t.wake, history.changes, ucsi.cci);
+        setProperty("LapisTraceWindow", text);
+        if (connector.entry && connector.entry == t.entry) {
+            snprintf(text, sizeof text, "entry=%u tick=%llu cci=%08x status=%08x rdo=%08x",
+                     connector.entry, (unsigned long long)connector.tick, connector.cci, connector.status, connector.rdo);
+            setProperty("LapisTraceFirstStatus", text);
+        } else removeProperty("LapisTraceFirstStatus");
+    }
+    void recordSample() {
+        const uint64_t now = lp::ticks();
+        const uint32_t entry = lp::trace.entry;
+        if (!history.complete(lp::trace, now)) return;
+        const bool first = entry && history.after.entry != entry;
+        if (history.record(bm, ucsi, entry, now)) {
+            char key[32];
+            snprintf(key, sizeof key, "LapisTraceChange%02u", (history.changes - 1) % 16);
+            reportReading(key, history.last);
+        }
+        if (first) {
+            reportReading("LapisTraceBefore", history.before);
+            reportReading("LapisTraceAfter", history.after);
+        }
+    }
     void publish(const BatterySample &s) {
+        recordSample();
         meterGap(s);
         setBatteryInstalled(true);
         setCurrentCapacity(s.percent);
@@ -315,6 +393,7 @@ class Tb520fuBattery : public IOPMPowerSource {
     static void refreshAction(OSObject *owner, IOTimerEventSource *sender) {
         Tb520fuBattery *self = OSDynamicCast(Tb520fuBattery, owner);
         if (!self || !self->wasUp) return;
+        lp::trace.hit(lp::Refresh, lp::ticks());
         self->bm.pending = 1;
         self->pump();
         sender->setTimeoutMS(kRefreshMs);

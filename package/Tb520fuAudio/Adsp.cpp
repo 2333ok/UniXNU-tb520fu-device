@@ -11,6 +11,7 @@
 // DSP ready 5 s) and then sleeps until the next doorbell or client send. Nothing spins on a register in a loop, and no lock is held
 // across a wait. Clients (Tb710fuPowerLink.h) register channels and queue sends from any thread; their callbacks run on this thread.
 #include "AdspHealth.h"
+#include "../Tb520fuPower/PowerTrace.h"
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -129,6 +130,8 @@ void wake(uint32_t bits) {
 void ipccIrq(void *) {
     static uint32_t sEmptyStreak = 0;
     uint32_t bits = 0;
+    const uint64_t irqTick = lapis_power::ticks();
+    lapis_power::trace.hit(lapis_power::Ipcc, irqTick);
     unsigned drained = 0;
     for (unsigned n = 0; n < 32; ++n) {
         const uint32_t id = rd(gIpcc, QCOM_IPCC_RECV_ID);
@@ -148,6 +151,7 @@ void ipccIrq(void *) {
         return;
     }
     sEmptyStreak = 0;
+    if (bits & kEvGlink) lapis_power::trace.hit(lapis_power::LpassGlink, irqTick);
     if (bits) wake(bits);
 }
 void rscIrq(void *) {
