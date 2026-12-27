@@ -53,6 +53,15 @@ def standby(tree):
             raise SystemExit('ArmCpu sleep anchor changed: ' + before[:80])
         text = text.replace(before, after)
     generated = out / 'LapisArmCpu.cpp'
+    # Same non-destructive GIC pending read as sleepDeepFinish. No IAR or IPCC clear.
+    text += """
+extern "C" int lapis_ipcc_pending (void)
+{
+  constexpr unsigned id = 32 + 229;
+  if (!gDist || !armcpu_gic_ready || !__atomic_load_n (&gSpiRoutes[id], __ATOMIC_ACQUIRE)) return -1;
+  return (read32 (gDist, 0x200 + 4 * (id / 32)) >> (id % 32)) & 1U;
+}
+"""
     generated.write_text(text)
     cmd = json.loads((out / 'compile-command.json').read_text())
     cmd[cmd.index(str(src))] = str(generated)

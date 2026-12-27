@@ -58,6 +58,7 @@ struct QcomGlinkChannel {
     uint8_t *storage;
     uint32_t intent_size, intent_count;
     uint32_t tx_data, tx_done;
+    uint32_t done_failed; /* diagnostic mask only, bit = local intent ID - 1 */
     struct {uint32_t fill; uint8_t advertised, busy;} local[QCOM_GLINK_MAX_LOCAL_INTENTS];
     /* The remote's intents we may send into. */
     struct {uint32_t id, size; uint8_t valid, busy;} remote[QCOM_GLINK_MAX_REMOTE_INTENTS];
@@ -71,6 +72,8 @@ typedef struct {
     uint8_t version_sent, version_agreed, broken, kick_pending, notify_sent;
     uint16_t next_lcid;
     QcomGlinkChannel channel[QCOM_GLINK_MAX_CHANNELS];
+    /* Optional observer after attempting to enqueue a receive completion. */
+    void (*observe_done)(const QcomGlinkChannel *, uint32_t, int, int);
     /* Counters for the log. */
     uint32_t rx_messages, tx_messages, rx_data, unknown_opens, dropped;
     char last_unknown[QCOM_GLINK_NAME];

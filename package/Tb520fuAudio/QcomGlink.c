@@ -164,6 +164,7 @@ static int advertise(QcomGlink *g, QcomGlinkChannel *c, unsigned index)
 
 static void reset_channel(QcomGlinkChannel *c)
 {
+    c->done_failed = 0;
     c->open_acked = c->remote_open = c->up = c->intent_asked = 0;
     c->open_sent = c->initiator ? 0 : 2;
     for (unsigned i = 0; i < QCOM_GLINK_MAX_LOCAL_INTENTS; ++i) c->local[i].advertised = c->local[i].busy = 0, c->local[i].fill = 0;
@@ -224,8 +225,12 @@ static int handle_data(QcomGlink *g, uint16_t cmd, uint32_t rcid, uint32_t liid,
                 fill = 0;
                 /* The intent is ours again once the remote knows it is done; with reuse it stays advertised. */
                 const int reuse = (g->features & QCOM_GLINK_FEATURE_INTENT_REUSE) != 0;
-                if (command(g, reuse ? QCOM_GLINK_RX_DONE_W_REUSE : QCOM_GLINK_RX_DONE, c->lcid, liid) == QcomGlinkOk && !reuse)
-                    c->local[index].advertised = 0;
+                const int rc = command(g, reuse ? QCOM_GLINK_RX_DONE_W_REUSE : QCOM_GLINK_RX_DONE, c->lcid, liid);
+                if (rc == QcomGlinkOk) {
+                    if (!reuse) c->local[index].advertised = 0;
+                    c->done_failed &= ~(1u << index);
+                } else c->done_failed |= 1u << index;
+                if (g->observe_done) g->observe_done(c, liid, reuse, rc);
             }
         }
         c->local[index].fill = fill;

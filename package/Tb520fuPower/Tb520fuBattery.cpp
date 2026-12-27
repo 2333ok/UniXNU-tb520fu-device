@@ -13,6 +13,7 @@
 #include <libkern/c++/OSSymbol.h>
 #include "Tb710fuPowerLink.h"
 #include "ChargeTrace.h"
+#include "GlinkTrace.h"
 #include "PdProbe.h"
 #include <libkern/libkern.h>
 #include "ArmCpuSleep.h"
@@ -30,7 +31,7 @@ lp::Trace lapis_power::trace = {};
 namespace {
 constexpr uint32_t kRequestMs = 2000, kRefreshMs = 15000, kRing = 16, kMessage = 560;
 static_assert(kMessage >= QCOM_UCSI_MAX_MESSAGE, "GLINK intents must hold UCSI 2.x");
-constexpr char kChannel[] = "PMIC_RTR_ADSP_APPS";
+
 }
 
 class Tb520fuBattery : public IOPMPowerSource {
@@ -333,7 +334,33 @@ class Tb520fuBattery : public IOPMPowerSource {
                  r.usbLimit, r.external, r.status, r.rdo);
         setProperty(key, text);
     }
+    void reportGlink(const char *key, const lp::GlinkSnapshot &s) {
+        if (!s.tick) { removeProperty(key); return; }
+        char text[448];
+        snprintf(text, sizeof text, "entry=%u tick=%llu ipccPending=%d valid=%u head=%u tail=%u len=%u bytes=%u "
+                 "scanned=%u frames=%u complete=%u moved=%u dropped=%u pmic=%u rcid=%u slots=%u "
+                 "advertised=%x busy=%x partial=%x queued=%x failed=%x occupied=%u requests=%u",
+                 lp::trace.entry, (unsigned long long)s.tick, s.pending, (unsigned)s.valid,
+                 s.head, s.tail, s.length, s.bytes, s.scanned, s.frames, (unsigned)s.complete,
+                 (unsigned)s.moved, s.dropped, (unsigned)s.online, (unsigned)s.rcid, s.slots,
+                 s.advertised, s.busy, s.partial, s.queued, s.failed, s.occupied(), s.requests);
+        setProperty(key, text);
+    }
+    void reportDone(const char *key, const lp::FirstDone &d) {
+        if (!lp::transport.restore.tick) { removeProperty(key); return; }
+        const uint64_t tick = __atomic_load_n(&d.tick, __ATOMIC_ACQUIRE);
+        char text[192];
+        snprintf(text, sizeof text, "entry=%u tick=%llu lcid=%u rcid=%u intent=%u reuse=%u priorFailures=%u",
+                 lp::trace.entry, (unsigned long long)tick, tick ? (unsigned)d.lcid : 0u,
+                 tick ? (unsigned)d.rcid : 0u, tick ? d.intent : 0u, tick ? d.reuse : 0u,
+                 __atomic_load_n(&d.failures, __ATOMIC_RELAXED));
+        setProperty(key, text);
+    }
     void reportTrace() {
+        reportGlink("LapisTraceGlinkBefore", lp::transport.before);
+        reportGlink("LapisTraceGlinkRestore", lp::transport.restore);
+        reportDone("LapisTraceFirstRxDone", lp::transport.any);
+        reportDone("LapisTraceFirstPmicRxDone", lp::transport.pmic);
         const auto &t = lp::trace;
         char text[256];
         static const char *const keys[] = {
@@ -510,7 +537,7 @@ public:
             loop->addEventSource(refresh) == kIOReturnSuccess &&
             loop->addEventSource(ucsiTimer) == kIOReturnSuccess) {
             const Tb710fuPowerLinkClient client = {&Tb520fuBattery::linkState, &Tb520fuBattery::linkReceive};
-            link = tb710fu_power_link_acquire(kChannel, kMessage, 4, &client, this);
+            link = tb710fu_power_link_acquire(lp::pmicChannel, kMessage, 4, &client, this);
             if (link) return true;
         }
         if (loop) {

@@ -11,6 +11,9 @@
 // DSP ready 5 s) and then sleeps until the next doorbell or client send. Nothing spins on a register in a loop, and no lock is held
 // across a wait. Clients (Tb710fuPowerLink.h) register channels and queue sends from any thread; their callbacks run on this thread.
 #include "AdspHealth.h"
+#include "../Tb520fuPower/GlinkTrace.h"
+extern "C" int lapis_ipcc_pending(void);
+lapis_power::GlinkTrace lapis_power::transport = {};
 #include "../Tb520fuPower/PowerTrace.h"
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -680,6 +683,11 @@ bool startGlink() {
     // Descriptor words: our FIFO's tail and head, then the DSP's FIFO's tail and head.
     const QcomGlinkFifo tx = {&d[1], &d[0], txf, size}, rx = {&d[3], &d[2], nullptr, 0};
     qcom_glink_init(&gGlink, tx, rx, kickGlink, nullptr);
+    gGlink.observe_done = [](const QcomGlinkChannel *c, uint32_t id, int reuse, int rc) {
+        auto &t = lapis_power::transport;
+        if (t.restore.tick && !__atomic_load_n(&t.pmic.tick, __ATOMIC_RELAXED))
+            t.done(*c, id, reuse != 0, rc, lapis_power::ticks());
+    };
     gGlinkStarted = true;
     applyClients();
     serviceGlink();
@@ -780,6 +788,17 @@ extern "C" void tb710fu_adsp_report(void) {
 
 extern "C" int tb710fu_adsp_is_ready(void) {
     return health() == lapis_adsp::Ready;
+}
+
+// Board callbacks only, with all other CPUs parked and SPI delivery disabled.
+extern "C" void lapis_glink_boundary(bool restoring) {
+    auto &t = lapis_power::transport;
+    if (!restoring) t = {};
+    auto &s = restoring ? t.restore : t.before;
+    const int pending = lapis_ipcc_pending();
+    const auto now = lapis_power::ticks();
+    if (gGlinkStarted && !lapis_adsp::failed(health())) s.capture(gGlink, pending, now);
+    else { s.pending = pending; s.tick = now; }
 }
 
 extern "C" int tb710fu_adsp_has_fatal(void) {
