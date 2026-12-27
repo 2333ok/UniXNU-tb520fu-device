@@ -791,14 +791,28 @@ extern "C" int tb710fu_adsp_is_ready(void) {
 }
 
 // Board callbacks only, with all other CPUs parked and SPI delivery disabled.
+extern "C" uint64_t lapis_take_disconnected_tick(void);
+extern "C" void lapis_glink_sleep_tick(void) {
+    auto &t = lapis_power::transport;
+    if (t.sleepUsb.due()) t.sleepUsb.poll(gGlink, t.before, lapis_power::ticks());
+}
+
 extern "C" void lapis_glink_boundary(bool restoring) {
     auto &t = lapis_power::transport;
     if (!restoring) t = {};
     auto &s = restoring ? t.restore : t.before;
     const int pending = lapis_ipcc_pending();
     const auto now = lapis_power::ticks();
-    if (gGlinkStarted && !lapis_adsp::failed(health())) s.capture(gGlink, pending, now);
+    lapis_power::SleepHeaders headers{};
+    if (gGlinkStarted && !lapis_adsp::failed(health()))
+        s.capture(gGlink, pending, now, restoring ? &headers : nullptr);
     else { s.pending = pending; s.tick = now; }
+    if (!restoring) {
+        t.sleepUsb.begin(s, lapis_take_disconnected_tick());
+        if (health() != lapis_adsp::Ready) t.sleepUsb.stop = lapis_power::SleepUsb::Baseline;
+    } else if (!t.sleepUsb.stop) {
+        t.sleepUsb.accept(t.before, s, headers, true);
+    }
 }
 
 extern "C" int tb710fu_adsp_has_fatal(void) {

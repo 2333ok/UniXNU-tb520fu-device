@@ -2,6 +2,7 @@
 // Adapted from UniXNU-tb710fu 0ede7e7 and 40c3fb3 for lapis PMK8550.
 // Only the boot CPU runs these three callbacks. No locks, logging or HID here.
 extern "C" void lapis_glink_boundary(bool);
+extern "C" void lapis_glink_sleep_tick(void);
 static sk_arbiter observerBus;
 static int powerApid;
 static LapisWakeFilter wakeFilter;
@@ -19,7 +20,10 @@ static int powerPressed(uint32_t intid)
     if (intid!=27) return 0;
     uint8_t value=0;
     int rc=sk_read8(&observerBus,powerApid,SK_REG_RT_STS,&value);
-    if (!wakeFilter.sample(!rc,(value&SK_PON_KPDPWR)!=0)) return 0;
+    if (!wakeFilter.sample(!rc,(value&SK_PON_KPDPWR)!=0)) {
+        lapis_glink_sleep_tick();
+        return 0;
+    }
     __atomic_store_n(&byPower,1,__ATOMIC_RELEASE);
     return 1;
 }

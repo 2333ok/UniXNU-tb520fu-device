@@ -34,6 +34,15 @@ static_assert(kMessage >= QCOM_UCSI_MAX_MESSAGE, "GLINK intents must hold UCSI 2
 
 }
 
+// A diagnostic hint only. Invalidate on new traffic or an outstanding request.
+static uint64_t disconnectedTick;
+extern "C" uint64_t lapis_take_disconnected_tick(void) {
+    return __atomic_exchange_n(&disconnectedTick, 0, __ATOMIC_ACQ_REL);
+}
+static void forgetDisconnected() {
+    __atomic_store_n(&disconnectedTick, 0, __ATOMIC_RELEASE);
+}
+
 class Tb520fuBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(Tb520fuBattery)
     IOWorkLoop *loop = nullptr;
@@ -100,6 +109,7 @@ class Tb520fuBattery : public IOPMPowerSource {
         }
         __atomic_store_n(&self->channelUp, up ? 1u : 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&self->channelChanged, 1u, __ATOMIC_RELEASE);
+        forgetDisconnected();
         self->inbox->interruptOccurred(nullptr, nullptr, 0);
     }
     static void linkReceive(void *context, const uint8_t *data, uint32_t length) {
@@ -109,6 +119,7 @@ class Tb520fuBattery : public IOPMPowerSource {
         if (owner != BmOwner && owner != QCOM_UCSI_OWNER) return;
         IOSimpleLockLock(self->ringLock);
         const uint64_t now = lp::ticks();
+        forgetDisconnected();
         lp::receive(lp::trace, owner, data, length, now);
         if (self->ringCount < kRing && length <= kMessage) {
             auto &slot = self->ring[(self->ringHead + self->ringCount) % kRing];
@@ -187,6 +198,7 @@ class Tb520fuBattery : public IOPMPowerSource {
         setProperty("Tb520fuUcsiRDO", ucsi.status_valid ? ucsi.rdo : 0, 32);
     }
     void sendUcsi(const uint8_t *data, uint32_t length) {
+        if (length) forgetDisconnected();
         if (length && !tb710fu_power_link_send(link, data, length)) {
             ucsiPending = ucsi_get32(data + 8);
             ucsiTimer->setTimeoutMS(5000);
@@ -271,6 +283,7 @@ class Tb520fuBattery : public IOPMPowerSource {
         if (!wasUp || !link || tb710fu_adsp_has_fatal()) return;
         uint8_t out[24];
         if (!bmNext(&bm, out)) return;
+        forgetDisconnected();
         // A refused send gets the same bounded timeout as a lost reply.
         if (!bm.cursor) history.begin(lp::trace, lp::ticks());
         tb710fu_power_link_send(link, out, sizeof out);
@@ -356,7 +369,21 @@ class Tb520fuBattery : public IOPMPowerSource {
                  __atomic_load_n(&d.failures, __ATOMIC_RELAXED));
         setProperty(key, text);
     }
+    void reportSleepUsb() {
+        const auto &t = lp::transport;
+        const auto &u = t.sleepUsb;
+        const char *key = "LapisTraceSleepUsb";
+        if (!t.restore.tick) { removeProperty(key); return; }
+        char text[384];
+        snprintf(text, sizeof text, "entry=%u offline=%u stop=%u polls=%u scans=%u moved=%u "
+                 "usb=%llu ucsi=%llu full=%llu request=%llu last=%llu",
+                 lp::trace.entry, (unsigned)u.offline, (unsigned)u.stop, u.polls, u.scans, u.moved,
+                 (unsigned long long)u.usb, (unsigned long long)u.ucsi, (unsigned long long)u.full,
+                 (unsigned long long)u.request, (unsigned long long)u.last);
+        setProperty(key, text);
+    }
     void reportTrace() {
+        reportSleepUsb();
         reportGlink("LapisTraceGlinkBefore", lp::transport.before);
         reportGlink("LapisTraceGlinkRestore", lp::transport.restore);
         reportDone("LapisTraceFirstRxDone", lp::transport.any);
@@ -400,6 +427,15 @@ class Tb520fuBattery : public IOPMPowerSource {
             reportReading(key, history.last);
         }
         const auto &r = history.last;
+        if ((r.valid & (1u << BmUsbOnline)) && !r.external && ucsi.status_valid &&
+            !ucsi.connected && ucsi.state == kUcsiReady && !ucsiPending && !ucsi.polling &&
+            !ucsi.change_pending && !bm.pending && !bm.inFlight) {
+            IOSimpleLockLock(ringLock);
+            if (!ringCount && !__atomic_load_n(&channelChanged, __ATOMIC_ACQUIRE) &&
+                __atomic_load_n(&channelUp, __ATOMIC_ACQUIRE))
+                __atomic_store_n(&disconnectedTick, now, __ATOMIC_RELEASE);
+            IOSimpleLockUnlock(ringLock);
+        }
         if (!(r.valid & (1u << BmUsbVoltage))) pdEvents.haveUv = false;
         else if (pdEvents.voltage(entry, r.usbVoltage)) pdEvent(nullptr, now, 0, 0);
         if (!r.external) {

@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Synthetic FIFOs following OnePlus Sm8750Power/tests/glink_return_host.c.
 #include "../package/Tb520fuPower/GlinkTrace.h"
+#include "../package/Tb520fuPower/ChargeTrace.h"
 #include <cassert>
 #include <cstring>
-using namespace lapis_power;
+using lapis_power::GlinkTrace;
+using lapis_power::GlinkSnapshot;
+using lapis_power::SleepUsb;
+using lapis_power::pmicChannel;
+using lapis_power::Trace;
+using lapis_power::BatteryNotify;
+using lapis_power::UsbNotify;
 
 static GlinkTrace trace;
 static uint64_t now;
@@ -45,6 +52,12 @@ struct Fixture {
     void data(unsigned id, unsigned left=0, unsigned cmd=QCOM_GLINK_TX_DATA) {
         header(cmd,id); word(4); word(left); word(123); word(0);
     }
+    void notify(unsigned id, unsigned family, unsigned channel=7, unsigned left=0) {
+        header(QCOM_GLINK_TX_DATA,id,channel);
+        word(16); word(left);
+        word(family ? unsigned(BmOwner) : QCOM_UCSI_OWNER); word(2);
+        word(family ? unsigned(BmNotification) : unsigned(kUcsiOpNotify)); word(family);
+    }
     GlinkSnapshot snapshot(int pending=1) {
         const auto orig = g;
         const auto h = rh, t = rt, txh = th, txt = tt, k = kicks;
@@ -59,7 +72,109 @@ struct Fixture {
     }
 };
 
+static void testSleepUsb() {
+    Fixture f;
+    f.rh = f.rt = sizeof f.rx - 24; // notification crosses wrap
+    const auto b = f.snapshot();
+    SleepUsb u{};
+    u.begin(b, 99);
+    assert(!u.stop && u.offline);
+    for (int i=1; i<=10; ++i) assert(u.due() == (i%5 == 0));
+    f.notify(1,0);
+    u.poll(f.g,b,110);
+    assert(u.ucsi==110 && !u.usb && !u.full);
+    f.notify(2,0x100 | BmUsbGet);
+    f.notify(3,BmBatteryGet);
+    f.notify(4,BmBatteryGet);
+    f.header(QCOM_GLINK_RX_INTENT_REQ,560);
+    const auto orig = f.g;
+    uint8_t copy[sizeof f.rx];
+    memcpy(copy,f.rx,sizeof copy);
+    u.poll(f.g,b,120);
+    u.poll(f.g,b,130);
+    assert(!u.stop && u.scans==2 && u.polls==3 && u.usb==120 && u.ucsi==110);
+    assert(u.full==120 && u.request==120 && u.last==120);
+    assert(!memcmp(&orig,&f.g,sizeof orig) && !memcmp(copy,f.rx,sizeof copy));
+    assert(f.rt==b.tail && f.rh==u.head && !f.th && !f.tt && !kicks && !callbacks);
+
+    // Model a sender that has exhausted all advertised receive intents.
+    // Both "no USB" and "USB waiting remotely" expose the very same bytes.
+    Fixture late;
+    Trace delivered{};
+    late.pmic->context=&delivered;
+    late.pmic->client.receive=[](void *ctx,QcomGlinkChannel *,const uint8_t *p,uint32_t n) {
+        receive(*static_cast<Trace *>(ctx),le32(p),p,n,500);
+    };
+    const auto empty = late.snapshot();
+    u.begin(empty,0);
+    assert(!u.offline && !u.usb && !u.full);
+    for (unsigned id=1; id<=4; ++id) late.notify(id,BmBatteryGet);
+    u.poll(late.g,empty,200);
+    assert(u.full==200 && !u.usb && !u.request);
+    late.header(QCOM_GLINK_RX_INTENT_REQ,560);
+    for (unsigned i=0;i<3000;++i) u.poll(late.g,empty,300+i);
+    assert(u.request==300 && u.scans==2 && !u.usb && !u.ucsi && !u.stop);
+    assert(late.rh==136 && !late.rt && !late.th && !callbacks && !kicks);
+    assert(qcom_glink_poll(&late.g)==5 && callbacks==4);
+    assert(delivered.events[BatteryNotify].total==4 && !delivered.events[UsbNotify].total);
+    late.notify(1,BmUsbGet); // only after RX_DONE_W_REUSE
+    assert(qcom_glink_poll(&late.g)==1 && delivered.events[UsbNotify].total==1 && !u.usb);
+
+    // A USB notification in the fourth slot is visible even if the first
+    // inspection happens at the restore boundary. Check every aligned wrap.
+    for (unsigned pos=0; pos<sizeof f.rx; pos+=8) {
+        Fixture x;
+        x.rh=x.rt=pos;
+        auto initial=x.snapshot();
+        u.begin(initial,99);
+        for (unsigned i=1;i<=3;++i) x.notify(i,BmBatteryGet);
+        x.notify(4,BmUsbGet);
+        lapis_power::SleepHeaders h{};
+        GlinkSnapshot end{};
+        end.capture(x.g,0,999,&h);
+        u.accept(initial,end,h,true);
+        assert(!u.stop && u.usb==999 && u.full==999 && !u.ucsi && !u.request && !u.polls);
+    }
+
+    Fixture bad;
+    auto base=bad.snapshot();
+    base.tick=400000000;
+    u.begin(base,1);
+    assert(!u.offline);
+    bad.notify(1,BmUsbGet,12);
+    u.poll(bad.g,base,401000000);
+    assert(!u.usb && !u.stop);
+    bad.notify(1,BmUsbGet);
+    auto moved=bad.snapshot();
+    moved.moved=true;
+    u.accept(base,moved,{true,false,false});
+    assert(!u.usb && u.moved==1 && !u.stop);
+    u.poll(bad.g,base,402000000);
+    assert(u.usb==402000000);
+    u.begin(base,0);
+    u.accept(base,moved,{true,false,false},true);
+    assert(u.stop==SleepUsb::UnstableRestore && !u.usb);
+    u.begin(bad.snapshot(),99);
+    assert(u.stop==SleepUsb::Baseline && !u.usb);
+    for (unsigned i=0; i<8; ++i) {
+        Fixture x;
+        base=x.snapshot();
+        u.begin(base,99);
+        x.notify(1,BmUsbGet,7,i==0 ? 8 : 0);
+        if (i==1) x.notify(1,BmBatteryGet);
+        if (i==2) x.header(QCOM_GLINK_CLOSE,0);
+        if (i==3) x.pmic->rcid++;
+        if (i==4) x.pmic->local[0].advertised=0;
+        if (i==5) x.rh-=8;
+        if (i==6) x.rx[8]=12;
+        if (i==7) x.rt=8;
+        u.poll(x.g,base,200);
+        assert(u.stop && !u.usb && !u.due());
+    }
+}
+
 int main() {
+    testSleepUsb();
     Fixture f;
     auto s = f.snapshot(0);
     assert(s.complete && s.valid && s.online && !s.occupied() && !s.bytes && s.advertised==15);

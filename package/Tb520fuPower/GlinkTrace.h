@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include "../Tb520fuAudio/QcomGlink.h"
+#include "Battmgr.h"
+#include "QcomUcsi.h"
 
 namespace lapis_power {
 constexpr char pmicChannel[] = "PMIC_RTR_ADSP_APPS";
@@ -12,6 +14,12 @@ inline bool isPmic(const QcomGlinkChannel &c) {
 
 // Same framing as QcomGlink.c, but only peek at headers within a frozen
 // [tail,head) range. The remote may append; never advance or ACK anything.
+// Like OnePlus AdspObserve.h, restrict payload inspection to known headers.
+// Only a complete, stable scan may publish these bits.
+struct SleepHeaders {
+    bool usb, ucsi, rejected;
+};
+
 struct GlinkSnapshot {
     uint64_t tick;
     int pending; // AP GICD_ISPENDR, -1 when unavailable
@@ -26,18 +34,20 @@ struct GlinkSnapshot {
             v |= uint32_t(f.data[(tail + offset + i) % length]) << (8*i);
         return v;
     }
-    void capture(const QcomGlink &g, int irq, uint64_t now) {
+    void capture(const QcomGlink &g, int irq, uint64_t now, SleepHeaders *peek = nullptr) {
         *this = {};
         tick = now;
         pending = irq;
         dropped = g.dropped;
         if (g.broken || !g.version_agreed) return;
+        unsigned capacity = 0;
         for (const auto &c : g.channel) {
             if (!c.used || !c.up || !isPmic(c)) continue;
             if (!c.intent_count || c.intent_count > QCOM_GLINK_MAX_LOCAL_INTENTS) return;
             online = true;
             rcid = c.rcid;
             slots = c.intent_count;
+            capacity = c.intent_size;
             failed = c.done_failed;
             for (unsigned i = 0; i < slots; ++i) {
                 if (c.local[i].advertised) advertised |= 1u << i;
@@ -71,7 +81,21 @@ struct GlinkSnapshot {
                 span = 16 + ((n+7) & ~7u);
                 if (pmic) {
                     if (!param || param > slots) return;
-                    queued |= 1u << (param-1);
+                    const unsigned bit = 1u << (param-1);
+                    if (peek) {
+                        if (!(advertised & bit) || (queued & bit) || n < 12 || n > capacity ||
+                            (h & 0xffffu) != QCOM_GLINK_TX_DATA || word(f, scanned+12)) {
+                            peek->rejected = true;
+                        } else {
+                            const unsigned owner = word(f, scanned+16), op = word(f, scanned+24);
+                            if (owner == BmOwner && op == BmNotification) {
+                                if (n < 16) peek->rejected = true;
+                                else if ((word(f, scanned+28) & 255u) == BmUsbGet) peek->usb = true;
+                            }
+                            if (owner == QCOM_UCSI_OWNER && op == kUcsiOpNotify) peek->ucsi = true;
+                        }
+                    }
+                    queued |= bit;
                 }
                 break;
             }
@@ -91,6 +115,8 @@ struct GlinkSnapshot {
                 if (pmic) ++requests;
                 break;
             case QCOM_GLINK_VERSION: case QCOM_GLINK_VERSION_ACK:
+                if (peek) peek->rejected = true;
+                break;
             case QCOM_GLINK_OPEN_ACK: case QCOM_GLINK_CLOSE_ACK:
             case QCOM_GLINK_RX_DONE: case QCOM_GLINK_RX_DONE_W_REUSE:
             case QCOM_GLINK_RX_INTENT_REQ_ACK: case QCOM_GLINK_READ_NOTIF:
@@ -100,6 +126,9 @@ struct GlinkSnapshot {
             scanned += span;
             ++frames;
         }
+#if defined(__aarch64__) || defined(__arm64__)
+        __asm__ volatile("dmb oshld" ::: "memory");
+#endif
         moved = *f.head != head || *f.tail != tail;
         complete = scanned == bytes && !moved;
     }
@@ -107,6 +136,63 @@ struct GlinkSnapshot {
         unsigned n = 0;
         for (unsigned mask = busy | partial | queued | failed; mask; mask &= mask-1) ++n;
         return n;
+    }
+};
+
+// The AP never consumes RX while parked. Re-scan the bounded prefix only
+// when it grows. A full set of intents can hide a later USB notification.
+struct SleepUsb {
+    enum Stop : unsigned { None, Baseline, Channel, InvalidFrame, UnstableRestore };
+    uint64_t usb, ucsi, full, request, last;
+    unsigned polls, scans, moved, head, divider;
+    Stop stop;
+    bool offline;
+
+    void begin(const GlinkSnapshot &b, uint64_t disconnected) {
+        *this = {};
+        head = b.head;
+        offline = disconnected && b.tick >= disconnected && b.tick - disconnected <= 20ull*19200000;
+        if (!b.complete || !b.online || b.bytes || b.occupied() || !b.slots ||
+            b.advertised != (1u << b.slots)-1) stop = Baseline;
+    }
+    bool due() {
+        if (stop || ++divider < 5) return false;
+        divider = 0;
+        return true;
+    }
+    void accept(const GlinkSnapshot &b, const GlinkSnapshot &s, const SleepHeaders &h, bool finalScan = false) {
+        ++scans;
+        if (s.moved) {
+            ++moved;
+            if (finalScan) stop = UnstableRestore;
+            return; // leave head unchanged for retry on the next tick
+        }
+        if (!s.online || b.rcid != s.rcid || b.slots != s.slots || b.advertised != s.advertised ||
+            s.busy || s.partial || s.failed || s.tail != b.tail || s.length != b.length) {
+            stop = Channel;
+            return;
+        }
+        if (!s.complete || h.rejected || s.bytes < (head + b.length - b.tail) % b.length) {
+            stop = InvalidFrame;
+            return;
+        }
+        head = s.head;
+        last = s.tick;
+        if (h.usb && !usb) usb = last;
+        if (h.ucsi && !ucsi) ucsi = last;
+        if (s.occupied() == s.slots && !full) full = last;
+        if (s.requests && !request) request = last;
+    }
+    void poll(const QcomGlink &g, const GlinkSnapshot &b, uint64_t now) {
+        if (stop) return;
+        ++polls;
+        const auto &f = g.rx;
+        if (!f.head || !f.tail || *f.tail != b.tail) { stop = Channel; return; }
+        if (*f.head == head) return;
+        SleepHeaders h{};
+        GlinkSnapshot s{};
+        s.capture(g, -1, now, &h);
+        accept(b, s, h);
     }
 };
 
@@ -131,6 +217,7 @@ struct FirstDone {
 struct GlinkTrace {
     GlinkSnapshot before, restore;
     FirstDone any, pmic;
+    SleepUsb sleepUsb;
     void done(const QcomGlinkChannel &c, uint32_t id, bool reused, int result, uint64_t now) {
         if (!restore.tick || now < restore.tick) return;
         any.observe(c, id, reused, result, now);
