@@ -8,6 +8,7 @@
 #define TB520FU_SPMI_WRITE32(p, v) (*(p) = (v))
 #define TB520FU_SPMI_BARRIER() __asm__ volatile("dmb osh" ::: "memory")
 #include "Tb520fuKeys.h"
+#include "Tb520fuPower/TypecMap.h"
 
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -66,6 +67,14 @@ void run()
         observer.map(0x0c440000, SK_OBS_EE_STRIDE),
         config.map(0x0c42d000, 0x4000), 0
     };
+    // Once at startup, using the existing v7 tables, never in should_wake.
+    const auto m = lapis_power::inspectTypecMap(arbiter);
+    char typec[256];
+    snprintf(typec, sizeof typec, "bus=0 ee=0 ppid=0x%03x layout=%d count=%u state=%s "
+             "matches=%u first=%d last=%d local=%u localApid=%d writeMask=0x%x irqMask=0x%x read=untested",
+             lapis_power::typecPpid, m.layout, m.count, m.state(), m.matches, m.first, m.last,
+             m.local, m.localApid, m.writers, m.irqOwners);
+    IOLog("LapisTypecMap %s\n", typec);
     sk_keys keys{};
     if (sk_open(&arbiter, &keys) || keys.gpio < 0) {
         IOLog("TB520FU keys: SPMI observer unavailable\n");
@@ -76,6 +85,7 @@ void run()
         IOLog("TB520FU keys: HID initialization failed\n");
         return;
     }
+    keysDevice->setProperty("LapisTypecMap",typec);
     armWake(arbiter,keys.pon);
     unsigned promote=0;
     State state{};
