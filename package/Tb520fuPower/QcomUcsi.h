@@ -25,7 +25,7 @@ enum QcomUcsiState {
     kUcsiIdleOff, kUcsiFirstRead, kUcsiClearing, kUcsiResetting,
     kUcsiEnablingBasic, kUcsiReadingCapability, kUcsiReadingConnectorCapability,
     kUcsiReadingInitialStatus, kUcsiEnablingChanges, kUcsiInitAck,
-    kUcsiAskStatus, kUcsiAckStatus, kUcsiReady, kUcsiFailed
+    kUcsiAskStatus, kUcsiAckStatus, kUcsiReady, kUcsiFailed, kUcsiDiagnostic
 };
 enum {kUcsiPartnerDfp = 1, kUcsiPartnerUfp = 2, kUcsiPartnerCableUfp = 4};
 enum {kUcsiPollMs = 20, kUcsiPollsPerCommand = 250};   /* UCSI_TIMEOUT_MS is 10 s in Linux; 5 s here, as its GLINK wait */

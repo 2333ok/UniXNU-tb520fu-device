@@ -13,6 +13,7 @@
 #include <libkern/c++/OSSymbol.h>
 #include "Tb710fuPowerLink.h"
 #include "ChargeTrace.h"
+#include "PdProbe.h"
 #include <libkern/libkern.h>
 #include "ArmCpuSleep.h"
 
@@ -46,6 +47,10 @@ class Tb520fuBattery : public IOPMPowerSource {
     lp::Connector connector = {};
     Battmgr bm = {};
     QcomUcsi ucsi = {};
+    lp::PdProbe pd = {};
+    lp::PdEvents pdEvents = {};
+    bool pdDue = false, pdWanted = false, pdOnline = false;
+    uint32_t pdSequence = 0;
     uint32_t ucsiPending = 0;
     struct Meter {
         uint64_t seconds;
@@ -114,7 +119,66 @@ class Tb520fuBattery : public IOPMPowerSource {
         self->inbox->interruptOccurred(nullptr, nullptr, 0);
     }
 
+    void pdEvent(const char *source, uint64_t tick, uint32_t status, uint32_t rdo) {
+        char key[32], text[192];
+        snprintf(key, sizeof key, "LapisPdEvent%02u", pdSequence % 16);
+        ++pdSequence;
+        if (source) {
+            snprintf(text, sizeof text, "seq=%u entry=%u tick=%llu %s status=%08x rdo=%08x",
+                     pdSequence, lp::trace.entry, (unsigned long long)tick, source, status, rdo);
+        } else {
+            const auto &r = history.last;
+            snprintf(text, sizeof text, "seq=%u entry=%u tick=%llu cycle=%u valid=%x usbUV=%u usbUA=%d temp=%d limit=%u",
+                     pdSequence, r.entry, (unsigned long long)tick, r.cycle, r.valid,
+                     r.usbVoltage, (int32_t)r.usbCurrent, (int32_t)r.temperature, r.limit);
+        }
+        setProperty(key, text);
+    }
+    void clearPd(const char *reason) {
+        pd.cancelled = true;
+        removeProperty("LapisPdSources");
+        removeProperty("LapisPdRequest");
+        setProperty("LapisPdState", reason);
+    }
+    void reportPd() {
+        static const char *const results[] = {"empty", "reading", "non-pd-sink", "no-pdo-support",
+                                               "rejected", "malformed", "changed", "complete"};
+        char text[512];
+        if (pd.result == lp::PdProbe::Complete) {
+            unsigned used = 0;
+            for (unsigned i = 0; i < pd.count; ++i) {
+                const auto obj = lp::PdSupply::parse(pd.objects[i]);
+                const char *kind = obj.kind == lp::PdSupply::Fixed ? "fixed" :
+                                   obj.kind == lp::PdSupply::Pps ? "pps" : "raw";
+                int n = snprintf(text + used, sizeof text - used, "%u:%08x %s %u-%umV %umA ",
+                                 i+1, pd.objects[i], kind, obj.minMv, obj.maxMv, obj.ma);
+                if (n < 0 || (unsigned)n >= sizeof text - used) break;
+                used += n;
+            }
+            if (used) setProperty("LapisPdSources", text);
+            uint32_t mv, ma;
+            if (pd.decoded(mv, ma)) {
+                snprintf(text, sizeof text, "object=%u requestMV=%u requestMA=%u", pd.rdo >> 28, mv, ma);
+                setProperty("LapisPdRequest", text);
+            }
+        }
+        snprintf(text, sizeof text, "%s entry=%u tick=%llu features=%04x status=%08x rdo=%08x count=%u",
+                 results[pd.result], pd.entry, (unsigned long long)pd.tick, (unsigned)ucsi.features,
+                 pd.status, pd.rdo, pd.result == lp::PdProbe::Complete ? pd.count : 0u);
+        setProperty("LapisPdState", text);
+    }
+    void tryPd() {
+        if (!pdWanted || !pdOnline || !wasUp || ucsiPending || tb710fu_adsp_has_fatal() ||
+            !__atomic_load_n(&channelUp, __ATOMIC_ACQUIRE)) return;
+        uint8_t out[QCOM_UCSI_MAX_MESSAGE];
+        if (ucsi.state != kUcsiReady || ucsi.polling || ucsi.change_pending) return;
+        clearPd("reading");
+        const uint32_t n = pd.begin(ucsi, lp::trace.entry, out);
+        pdWanted = false;
+        sendUcsi(out, n);
+    }
     void reportUcsi() {
+        if (ucsi.state == kUcsiFailed) clearPd("ucsi-failed");
         setProperty("Tb520fuUcsiState", static_cast<uint64_t>(ucsi.state), 32);
         setProperty("Tb520fuUcsiVersion", ucsi.version, 32);
         setProperty("Tb520fuUcsiStatusValid", ucsi.status_valid ? kOSBooleanTrue : kOSBooleanFalse);
@@ -155,12 +219,27 @@ class Tb520fuBattery : public IOPMPowerSource {
             }
         }
         uint8_t out[QCOM_UCSI_MAX_MESSAGE];
+        const uint64_t now = lp::ticks();
+        if (ucsi.state == kUcsiDiagnostic) {
+            const uint64_t prior = pd.tick;
+            const uint32_t n = pd.reply(ucsi, data, length, lp::trace.entry, now, out);
+            if (!pd.cancelled && pd.tick != prior && pdEvents.status(pd.entry, pd.rdo))
+                pdEvent("probe", now, pd.status, pd.rdo);
+            if (!pd.cancelled && pd.step == lp::PdProbe::Idle) reportPd();
+            sendUcsi(out, n);
+            return;
+        }
         const uint32_t changes = ucsi.changes;
         const bool firstStatus = !ucsi.status_valid;
         const uint32_t reads = ucsi.status_reads;
         const int connected = ucsi.connected;
         const uint32_t n = ucsi_receive(&ucsi, data, length, out);
-        const uint64_t now = lp::ticks();
+        if (reads != ucsi.status_reads) {
+            clearPd("connector-update");
+            if (pdEvents.status(lp::trace.entry, ucsi.rdo))
+                pdEvent("native", now, ucsi.status, ucsi.rdo);
+            pdDue = lp::PdProbe::sink(ucsi.status);
+        }
         connector.observe(lp::trace, ucsi, opcode == kUcsiOpRead, reads, !firstStatus, connected, now);
         if (ucsi.changes != changes) lp::trace.hit(lp::ChangeAck, now);
         sendUcsi(out, n);
@@ -215,6 +294,9 @@ class Tb520fuBattery : public IOPMPowerSource {
             removeProperty("LapisBatteryStatus");
             previous = {};
             history.last = {};
+            pdEvents = {};
+            pdWanted = pdOnline = false;
+            clearPd("telemetry-invalid");
         }
         setProperty("LapisBatteryLinkUp", wasUp ? kOSBooleanTrue : kOSBooleanFalse);
         setProperty("LapisAdspFailed", tb710fu_adsp_has_fatal() ? kOSBooleanTrue : kOSBooleanFalse);
@@ -290,6 +372,18 @@ class Tb520fuBattery : public IOPMPowerSource {
             snprintf(key, sizeof key, "LapisTraceChange%02u", (history.changes - 1) % 16);
             reportReading(key, history.last);
         }
+        const auto &r = history.last;
+        if (!(r.valid & (1u << BmUsbVoltage))) pdEvents.haveUv = false;
+        else if (pdEvents.voltage(entry, r.usbVoltage)) pdEvent(nullptr, now, 0, 0);
+        if (!r.external) {
+            if (pdOnline || first) clearPd("offline");
+            pdWanted = false;
+        } else if (!pdOnline || first || pdDue) {
+            if (first) clearPd("wake");
+            pdWanted = true;
+        }
+        pdOnline = r.external;
+        pdDue = false;
         if (first) {
             reportReading("LapisTraceBefore", history.before);
             reportReading("LapisTraceAfter", history.after);
@@ -347,6 +441,7 @@ class Tb520fuBattery : public IOPMPowerSource {
                 self->ucsiTimer->cancelTimeout();
                 self->ucsiPending = 0;
                 self->ucsi = {};
+                self->pd = {};
                 self->reportUcsi();
                 bmDisconnect(&self->bm);
                 self->wasUp = false;
@@ -385,6 +480,7 @@ class Tb520fuBattery : public IOPMPowerSource {
             }
             self->handle(bmReceive(&self->bm, data, length));
         }
+        self->tryPd();
     }
     static void requestAction(OSObject *owner, IOTimerEventSource *) {
         Tb520fuBattery *self = OSDynamicCast(Tb520fuBattery, owner);
@@ -393,6 +489,7 @@ class Tb520fuBattery : public IOPMPowerSource {
     static void refreshAction(OSObject *owner, IOTimerEventSource *sender) {
         Tb520fuBattery *self = OSDynamicCast(Tb520fuBattery, owner);
         if (!self || !self->wasUp) return;
+        self->pdDue = true;
         lp::trace.hit(lp::Refresh, lp::ticks());
         self->bm.pending = 1;
         self->pump();
