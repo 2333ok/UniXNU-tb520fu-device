@@ -201,14 +201,23 @@ class Tb520fuBattery : public IOPMPowerSource {
         setTimeRemaining(0xffff);
         setProperty("LapisCapacityHundredths", bm.value[BmCapacity], 32);
         setProperty("LapisBatteryStatus", bm.value[BmStatus], 32);
-        // Report the raw firmware units separately from Apple's 0..100 capacity.
-        // The current field contains the signed two's complement wire value.
-        static const char *const names[] = {"LapisVoltageUV", "LapisCurrentRaw",
-                                           "LapisChargeCounterUAH", "LapisFullUAH"};
+        // Preserve wire bits, including signed currents and firmware sentinels.
+        // No PD, power or charging decisions are inferred from these values.
+        static const char *const names[] = {
+            "LapisVoltageUV", "LapisCurrentRaw", "LapisChargeCounterUAH", "LapisFullUAH",
+            "LapisBatteryTempRaw", "LapisChargeType", "LapisChargeControlLimitUA",
+            "LapisChargeControlMaxUA", "LapisUsbType", "LapisUsbAdapterType",
+            "LapisUsbVoltageUV", "LapisUsbCurrentRaw", "LapisUsbCurrentMaxUA", "LapisUsbInputLimitUA"
+        };
+        static_assert(sizeof(names) / sizeof(names[0]) == BmFields - BmVoltage, "battery property names");
+        static_assert(sizeof(bmProperty) / sizeof(bmProperty[0]) == BmFields && BmFields <= 32,
+                      "battery property table and validity mask");
         for (unsigned i = BmVoltage; i < BmFields; ++i) {
             if (bm.valid & (1u << i)) setProperty(names[i - BmVoltage], bm.value[i], 32);
             else removeProperty(names[i - BmVoltage]);
         }
+        setProperty("LapisBatteryErrors", bm.errors, 32);
+        setProperty("LapisBatteryTimeouts", bm.timeouts, 32);
         setProperty("LapisBatteryCycle", bm.cycles, 32);
         const int32_t mv = (bm.valid & (1u << BmVoltage)) ? static_cast<int32_t>(bm.value[BmVoltage] / 1000u) : 0;
         tb520fu_smc_update(true, s.external, mv);

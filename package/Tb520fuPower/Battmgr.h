@@ -7,7 +7,9 @@
 
 enum { BmOwner = 32778, BmSubscribe = 4, BmNotification = 7,
        BmBatteryGet = 0x30, BmUsbGet = 0x32 };
-enum { BmPresent, BmCapacity, BmStatus, BmUsbOnline, BmVoltage, BmCurrent, BmCounter, BmFull, BmFields };
+enum { BmPresent, BmCapacity, BmStatus, BmUsbOnline, BmVoltage, BmCurrent, BmCounter, BmFull,
+       BmTemperature, BmChargeType, BmCtrlLimit, BmCtrlMax, BmUsbType, BmUsbAdapter,
+       BmUsbVoltage, BmUsbCurrent, BmUsbMax, BmUsbLimit, BmFields };
 enum { BmIgnored, BmAnswer, BmCycleDone, BmNotified };
 
 typedef struct {
@@ -43,7 +45,16 @@ static inline void bmSubscribe(uint8_t out[28])
 }
 
 /* Coalesce events during a cycle. Keep the completed sample until the next GET. */
-static const uint8_t bmProperty[BmFields] = {2, 4, 0, 0, 7, 9, 14, 17};
+/* TB710FU@4c507c1 Tb710fuBattmgr.c and its vendor property table.
+ * New lapis fields are optional raw diagnostics only. Keep opcode and ID
+ * together: e.g. property 7 is battery voltage or USB adapter type. */
+static const struct { uint8_t opcode, id; } bmProperty[] = {
+    {BmBatteryGet, 2}, {BmBatteryGet, 4}, {BmBatteryGet, 0}, {BmUsbGet, 0},
+    {BmBatteryGet, 7}, {BmBatteryGet, 9}, {BmBatteryGet, 14}, {BmBatteryGet, 17},
+    {BmBatteryGet, 12}, {BmBatteryGet, 3}, {BmBatteryGet, 10}, {BmBatteryGet, 11},
+    {BmUsbGet, 6}, {BmUsbGet, 7}, {BmUsbGet, 1}, {BmUsbGet, 3},
+    {BmUsbGet, 4}, {BmUsbGet, 5}
+};
 
 static inline int bmNext(Battmgr *b, uint8_t out[24])
 {
@@ -54,9 +65,9 @@ static inline int bmNext(Battmgr *b, uint8_t out[24])
     }
     put32(out, BmOwner);
     put32(out + 4, 1);
-    put32(out + 8, b->cursor == BmUsbOnline ? BmUsbGet : BmBatteryGet);
+    put32(out + 8, bmProperty[b->cursor].opcode);
     put32(out + 12, 0);
-    put32(out + 16, bmProperty[b->cursor]);
+    put32(out + 16, bmProperty[b->cursor].id);
     put32(out + 20, 0);
     b->inFlight = 1;
     return 1;
@@ -88,8 +99,8 @@ static inline int bmReceive(Battmgr *b, const uint8_t *data, uint32_t length)
     }
     if (!b->inFlight || length < 24 || le32(data + 4) != 1) return BmIgnored;
     const unsigned i = b->cursor;
-    if (op != (i == BmUsbOnline ? BmUsbGet : BmBatteryGet) ||
-        le32(data + 12) != bmProperty[i]) return BmIgnored;
+    if (op != bmProperty[i].opcode ||
+        le32(data + 12) != bmProperty[i].id) return BmIgnored;
     if (le32(data + 20)) b->errors++;
     else {
         b->value[i] = le32(data + 16);
@@ -103,7 +114,7 @@ static inline int bmReceive(Battmgr *b, const uint8_t *data, uint32_t length)
  * Do not infer full from a rounded percentage or assume the sign of current. */
 static inline int bmSample(const Battmgr *b, BatterySample *s)
 {
-    // The last four fields are optional. A missing meter must not hide the pack.
+    // All fields from BmVoltage onward are optional. A missing meter must not hide the pack.
     const unsigned required = (1u << BmVoltage) - 1;
     if ((b->valid & required) != required) return 0;
     const uint32_t status = b->value[BmStatus], capacity = b->value[BmCapacity];
