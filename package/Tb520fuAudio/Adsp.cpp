@@ -10,6 +10,7 @@
 // doorbell rang and wake the thread; the thread waits on that event with a deadline for each step (QMP 1 s per phase, RPMh 100 ms,
 // DSP ready 5 s) and then sleeps until the next doorbell or client send. Nothing spins on a register in a loop, and no lock is held
 // across a wait. Clients (Tb710fuPowerLink.h) register channels and queue sends from any thread; their callbacks run on this thread.
+#include "AdspHealth.h"
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -50,7 +51,8 @@ constexpr uint64_t kAdspBase = 0x9df00000, kAdspSize = 0x4080000, kDtbBase = 0x9
 constexpr uint32_t kPasAdsp = 1, kPasDtb = 36, kRemotePid = 2, kItemIn = 443, kItemOut = 429, kItemCrash = 423;
 constexpr uint32_t kItemGlinkDesc = 478, kItemGlinkTx = 479, kItemGlinkRx = 480, kGlinkFifo = 0x4000;
 constexpr uint32_t kSpiIpcc = 229, kSpiRsc = 5;
-constexpr uint32_t kFatal = 1u << 0, kReady = 1u << 1, kHandover = 1u << 2;
+using lapis_adsp::kFatal;
+constexpr uint32_t kReady = 1u << 1, kHandover = 1u << 2;
 constexpr uint32_t kEvSmp2p = 1, kEvGlink = 2, kEvAop = 4, kEvRsc = 8, kEvSend = 16;
 constexpr unsigned kClients = 8, kQueue = 16, kMessageMax = 1200;
 
@@ -66,7 +68,16 @@ bool mapWindow(Window &w, uint64_t base, uint64_t size, IOOptionBits cache = kIO
 void unmap(Window &w) {if (w.map) w.map->release(); w = {};}
 uint32_t rd(const Window &w, uint64_t at) {return *reinterpret_cast<volatile uint32_t *>(w.va + at);}
 void wr(const Window &w, uint64_t at, uint32_t value) {*reinterpret_cast<volatile uint32_t *>(w.va + at) = value; __asm__ volatile("dsb sy" ::: "memory");}
-void fail(int step, int error) {native_tb710fu_adsp_stats[1] = error; native_tb710fu_adsp_stats[0] = -step;}
+// Single ADSP worker writes health. Client threads never read its private GLINK state.
+int gHealth = lapis_adsp::Starting;
+lapis_adsp::Health health() {
+    return static_cast<lapis_adsp::Health>(__atomic_load_n(&gHealth, __ATOMIC_ACQUIRE));
+}
+void fail(int step, int error, lapis_adsp::Health reason = lapis_adsp::Failed) {
+    native_tb710fu_adsp_stats[1] = error;
+    native_tb710fu_adsp_stats[0] = -step;
+    __atomic_store_n(&gHealth, reason, __ATOMIC_RELEASE);
+}
 void stage(int value) {native_tb710fu_adsp_stats[0] = value;}
 void note(const char *prefix, const char *text) {
     size_t at = 0;
@@ -427,6 +438,27 @@ int loadSegments(Image &image, uint64_t base, uint64_t size) {
 // ---- events ----
 uint32_t gSlave;
 bool gHandedOver;
+// Called only by the transport thread after GLINK init. Keep startup failure
+// handling (including proxy vote cleanup) in start().
+void observeTransport() {
+    const auto before = health();
+    const auto next = lapis_adsp::observe(before, gSlave, gGlinkStarted, gGlink.version_agreed, gGlink.broken);
+    if (before == next) return;
+    if (!lapis_adsp::failed(next)) {
+        __atomic_store_n(&gHealth, next, __ATOMIC_RELEASE);
+        return;
+    }
+    IOLockLock(gClientLock);
+    fail(StGlink, -EIO, next);
+    const unsigned count = gClientCount;
+    for (unsigned i = 0; i < count; ++i) gClients[i].head = gClients[i].count = 0;
+    IOLockUnlock(gClientLock);
+    // Clients have boot lifetime. Dispatch outside the queue lock.
+    for (unsigned i = 0; i < count; ++i) {
+        Tb710fuPowerLink &c = gClients[i];
+        if (c.client.state) c.client.state(c.context, 0);
+    }
+}
 void serviceSmp2p() {
     if (!gP2p.in) {
         if (volatile uint8_t *in = item(kItemIn, nullptr)) gP2p.in = reinterpret_cast<volatile uint32_t *>(in);
@@ -437,6 +469,7 @@ void serviceSmp2p() {
     gSlave = value;
     native_tb710fu_adsp_stats[3] = (int32_t)value;
     if ((changed & value & kFatal)) readCrashReason();
+    if (gGlinkStarted && (value & kFatal)) { observeTransport(); return; }
     if ((value & kHandover) && !gHandedOver) {
         gHandedOver = true;
         vote(0, 0);  // the DSP holds its own votes now
@@ -446,13 +479,14 @@ void serviceSmp2p() {
 void applyClients();
 void pumpSends();
 void serviceGlink() {
-    if (!gGlinkStarted) return;
+    if (!gGlinkStarted || lapis_adsp::failed(health())) return;
     if (!gGlink.rx.data) {
         uint32_t size = 0;
         if (volatile uint8_t *rx = item(kItemGlinkRx, &size)) qcom_glink_set_rx(&gGlink, rx, size);
     }
     qcom_glink_poll(&gGlink);
-    pumpSends();
+    observeTransport();
+    if (!lapis_adsp::failed(health())) pumpSends();
     uint32_t up = 0;
     IOLockLock(gClientLock);
     for (unsigned i = 0; i < gClientCount; ++i) {
@@ -501,7 +535,7 @@ void clientReceive(void *context, QcomGlinkChannel *, const uint8_t *data, uint3
     if (c->client.receive) c->client.receive(c->context, data, length);
 }
 void applyClients() {
-    if (!gGlinkStarted) return;
+    if (!gGlinkStarted || lapis_adsp::failed(health())) return;
     const QcomGlinkClient glue = {clientState, clientReceive};
     IOLockLock(gClientLock);
     for (unsigned i = 0; i < gClientCount; ++i) {
@@ -623,7 +657,7 @@ bool start() {
     release(adsp);  // the metadata may go once the images are authenticated
     if (!ready || (gSlave & kFatal)) {
         readCrashReason();
-        fail(StReady, ready ? -5 : -60);
+        fail(StReady, ready ? -5 : -60, (gSlave & kFatal) ? lapis_adsp::Fatal : lapis_adsp::Failed);
         shutdownDsp(true, true);
         if (!gHandedOver) vote(0, 0);
         return false;
@@ -682,7 +716,7 @@ extern "C" Tb710fuPowerLink *tb710fu_power_link_acquire(const char *name, uint32
     uint8_t *storage = static_cast<uint8_t *>(IOMallocData((vm_size_t)intent_size * intent_count));
     Message *queue = static_cast<Message *>(IOMallocData(sizeof(Message) * kQueue));
     IOLockLock(gClientLock);
-    Tb710fuPowerLink *c = gClientCount < kClients && storage && queue ? &gClients[gClientCount] : nullptr;
+    Tb710fuPowerLink *c = !lapis_adsp::failed(health()) && gClientCount < kClients && storage && queue ? &gClients[gClientCount] : nullptr;
     if (c) {
         bzero(c, sizeof *c);
         strlcpy(c->name, name, sizeof c->name);
@@ -704,7 +738,7 @@ extern "C" int tb710fu_power_link_send(Tb710fuPowerLink *c, const void *data, ui
     if (!c || !data || !length) return -2;
     if (length > kMessageMax) return -1;
     IOLockLock(gClientLock);
-    if (c->count == kQueue) {IOLockUnlock(gClientLock); return -1;}
+    if (lapis_adsp::failed(health()) || c->count == kQueue) {IOLockUnlock(gClientLock); return -1;}
     Message &m = c->queue[(c->head + c->count) % kQueue];
     memcpy(m.data, data, length);
     m.length = length;
@@ -715,6 +749,8 @@ extern "C" int tb710fu_power_link_send(Tb710fuPowerLink *c, const void *data, ui
 }
 
 extern "C" void tb710fu_adsp_report(void) {
+    printf("lapis ADSP: fatal=%u slave=0x%x broken=%u\n", (unsigned)(health() == lapis_adsp::Fatal),
+           (unsigned)native_tb710fu_adsp_stats[3], (unsigned)(health() == lapis_adsp::Broken));
     printf("lapis ADSP error=%d reason=%.95s\n", native_tb710fu_adsp_stats[1], native_tb710fu_adsp_text);
     printf("lapis ADSP: stage=%d ipcc_irq=%d rsc_irq=%u rsc_for=%u ipcc_for=%u\n",
            native_tb710fu_adsp_stats[0], native_tb710fu_adsp_stats[2],
@@ -739,11 +775,11 @@ extern "C" void tb710fu_adsp_report(void) {
 }
 
 extern "C" int tb710fu_adsp_is_ready(void) {
-    return native_tb710fu_adsp_stats[0] >= StGlink ? 1 : 0;
+    return health() == lapis_adsp::Ready;
 }
 
 extern "C" int tb710fu_adsp_has_fatal(void) {
-    return native_tb710fu_adsp_stats[0] < 0 ? 1 : 0;
+    return lapis_adsp::failed(health());
 }
 
 extern "C" void tb710fu_adsp_probe(void) {
