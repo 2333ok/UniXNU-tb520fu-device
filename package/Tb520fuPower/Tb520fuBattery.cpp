@@ -19,6 +19,7 @@
 extern "C" {
 extern volatile struct armcpu_sleep_stats armcpu_sleep_stats;
 void tb520fu_otg_ucsi_update(int connected, int usb, int partner, uint32_t status) __attribute__((weak_import));
+void tb520fu_smc_update(bool present, bool external, int32_t voltage_mv);
 }
 
 namespace {
@@ -209,6 +210,8 @@ class Tb520fuBattery : public IOPMPowerSource {
             else removeProperty(names[i - BmVoltage]);
         }
         setProperty("LapisBatteryCycle", bm.cycles, 32);
+        const int32_t mv = (bm.valid & (1u << BmVoltage)) ? static_cast<int32_t>(bm.value[BmVoltage] / 1000u) : 0;
+        tb520fu_smc_update(true, s.external, mv);
         updateStatus();
         if (!published) {
             published = true;

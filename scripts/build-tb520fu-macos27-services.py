@@ -363,6 +363,7 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
         (device / 'package/BootWatchdogPolicy.c', base_flags, bsd_rec),
     ]
     sources.append((device / 'package/Tb520fuPower/Tb520fuBattery.cpp', base_flags, cpp_rec))
+    sources.append((device / 'package/Tb520fuPower/Tb520fuSmc.cpp', base_flags, cpp_rec))
     sources.append((device / 'package/Tb520fuWifi/WifiMhi.c', base_flags, bsd_rec))
     sources.append((device / 'package/Tb520fuWifi/WifiQrtr.c', base_flags, bsd_rec))
     sources.append((device / 'package/Tb520fuWifi/WifiNet.c', base_flags, bsd_rec))
@@ -408,7 +409,7 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
         if res.returncode:
             raise SystemExit(f'Compile failed for {src.name}:\n{res.stdout[-6000:]}')
         target.check_object(obj.read_bytes(), src.name)
-        if src.name in ('NativeKeyStoreEvents.cpp', 'NativeAES.cpp', 'Tb520fuAudioService.cpp', 'Tb520fuBattery.cpp', 'Tb520fuWifiNet.cpp'):
+        if src.name in ('NativeKeyStoreEvents.cpp', 'NativeAES.cpp', 'Tb520fuAudioService.cpp', 'Tb520fuBattery.cpp', 'Tb520fuSmc.cpp', 'Tb520fuWifiNet.cpp'):
             late = obj.with_suffix('.late.o')
             defer_constructor(obj, late, '__GLOBAL__sub_I_' + src.name)
             target.check_object(late.read_bytes(), src.name + ' deferred')
