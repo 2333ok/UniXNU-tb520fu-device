@@ -4,7 +4,9 @@
 
 **[当前构建教程和功能表](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/blob/main/README.zh-CN.md)** · [框架 dev](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/tree/dev) · [板级配置](board.toml) · [内核配置](configs/tb520fu_macos_defconfig) · [依赖锁](unixnu.lock)
 
-> 当前分支为 `dev`。见 [双版本构建说明](BUILD.md)，使用同名框架分支执行 `./build-tb520fu.sh dev`。保留默认传感器、120 Hz 和 23 项 addon。以下硬件记录来自历史开发版，分离后的镜像仅通过主机验证。
+> 当前分支为 `dev`。见 [双版本构建说明](BUILD.md)，使用同名框架分支执行 `./build-tb520fu.sh dev`。保留默认传感器、120 Hz 和 23 项 addon。以下硬件记录来自历史开发版，分离后的 dev 镜像仅通过主机验证，main 已完成桌面、Metal、扬声器和无线 SSH 基础实测。
+
+[双系统分区规划与离线安装模拟](DUALBOOT.md) · 仅限主机文件，尚无板端安装和双系统启动功能。
 
 ## 真机状态与代码入口
 
