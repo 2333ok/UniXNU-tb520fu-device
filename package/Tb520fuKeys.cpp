@@ -10,7 +10,7 @@
 #include "Tb520fuKeys.h"
 #include <pexpert/pexpert.h>
 #include "Tb520fuPower/TypecProbe.h"
-#include "Tb520fuPower/TypecSleep.h"
+#include "Tb520fuPower/WakeTrace.h"
 
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -118,6 +118,45 @@ static void reportSleepTypec()
     keysDevice->setProperty("LapisTraceTypecEdges", text);
 }
 
+static void reportCandidate(const char *key, const lapis_power::WakeCandidate &v)
+{
+    char text[384];
+    snprintf(text, sizeof text, "entry=%u sleep=%llu restore=%llu power=%u baseline=%u count=%u "
+             "first=%llu confirmed=%llu raw=0x%02x full=%llu bit7=%llu blocked=%u held=%u",
+             v.entry, (unsigned long long)v.sleep, (unsigned long long)v.restore, v.power,
+             unsigned(v.baseline), v.count, (unsigned long long)v.first, (unsigned long long)v.confirmed,
+             v.raw, (unsigned long long)v.full, (unsigned long long)v.warning, v.blocked, unsigned(v.latched));
+    keysDevice->setProperty(key, text);
+}
+
+// DidChange can arrive after the keys worker resumes. Readers must match
+// each page generation to the final total before using a snapshot.
+static void reportCapabilities(unsigned &published)
+{
+    const unsigned n = capabilities.end();
+    if (published == n) return;
+    const unsigned start = n > CapTrace::capacity ? n - CapTrace::capacity : 0;
+    char text[640];
+    const char *pages[] = {"LapisTracePm0", "LapisTracePm1", "LapisTracePm2"};
+    static_assert(CapTrace::capacity == 3 * 8, "PM trace page count");
+    for (unsigned page = 0; page < 3; ++page) {
+        unsigned used = snprintf(text, sizeof text, "total=%u", n);
+        for (unsigned i = start + page * 8; i < n && i < start + (page+1)*8; ++i) {
+            CapTrace::Event e{};
+            if (!capabilities.read(i,e) || used >= sizeof text) return;
+            const int bytes = snprintf(text + used, sizeof text - used, " %u:%llu:%u:%u:%x>%x",
+                e.seq, (unsigned long long)e.tick, e.entry, e.kind, e.from, e.to);
+            if (bytes < 0 || unsigned(bytes) >= sizeof text - used) return;
+            used += bytes;
+        }
+        keysDevice->setProperty(pages[page], text);
+    }
+    if (n != capabilities.end()) return;
+    snprintf(text, sizeof text, "registered=%u total=%u dropped=%u", unsigned(capabilityRegistered), n, start);
+    keysDevice->setProperty("LapisTracePm", text);
+    published = n;
+}
+
 void run()
 {
     // live.dts qcom,spmi@c42d000, bus 0 EE 0. Only map the observer slice for EE 0.
@@ -152,6 +191,9 @@ void run()
     sleepMap = m;
     sleepTypecEnabled = !probeEnabled &&
         PE_parse_boot_argn("lapis-typec-sleep", &sleepArg, sizeof sleepArg) && sleepArg == 1;
+    unsigned wakeArg = 0, published = ~0u;
+    wakeTraceEnabled = sleepTypecEnabled &&
+        PE_parse_boot_argn("lapis-wake-trace", &wakeArg, sizeof wakeArg) && wakeArg == 1;
     armWake(arbiter,keys.pon);
     lapis_power::TypecProbe probe{};
     unsigned promote=0;
@@ -163,6 +205,10 @@ void run()
         if (__atomic_exchange_n(&resumed,0,__ATOMIC_ACQ_REL)) {
             state.reset();
             if (sleepTypecEnabled) reportSleepTypec();
+            if (wakeTraceEnabled) {
+                reportCandidate("LapisTraceWakePrevious", previousCandidate);
+                reportCandidate("LapisTraceWakeCandidate", wakeCandidate);
+            }
             if (__atomic_load_n(&byPower,__ATOMIC_ACQUIRE)) promote=15;
         }
         if (promote) {
@@ -171,6 +217,7 @@ void run()
                     root->requestUserActive(keysDevice,"PowerButton");
             --promote;
         }
+        if (wakeTraceEnabled) reportCapabilities(published);
         uint8_t raw = 0;
         Report next{};
         if (sk_sample(&arbiter, &keys, &raw)) {

@@ -5,7 +5,7 @@
 #include <cstring>
 #include "../package/LapisStandby.h"
 #include "../package/Tb520fuPower/PowerTrace.h"
-#include "../package/Tb520fuPower/TypecSleep.h"
+#include "../package/Tb520fuPower/WakeTrace.h"
 
 static unsigned core[0x3000/4], cfg[0x4000/4], obs[0x8000/4];
 static auto *const pon = obs + 533*8;
@@ -33,6 +33,7 @@ static void wr(volatile unsigned *p, unsigned v) {
 #include "../package/Tb520fuPower/TypecProbe.h"
 namespace lapis_power {
 Trace trace{};
+GlinkTrace transport{};
 #if !defined(__aarch64__) && !defined(__arm64__)
 inline uint64_t ticks() { return clockTick; }
 #else
@@ -300,6 +301,86 @@ int main() {
     assert(cc.events == 2 && cc.guarded == 1 && cc.late == clockTick);
     restoreKeys();
 
+    // The optional observer consumes no new samples and cannot wake the AP.
+    assert(!wakeCandidate.entry);
+    wakeTraceEnabled = true;
+    auto &g = lapis_power::transport;
+    auto &w = wakeCandidate;
+    g.before.slots = 4;
+    g.before.complete = g.before.online = true;
+    g.before.advertised = 15;
+    g.before.tick = clockTick;
+    g.sleepUsb.begin(g.before, clockTick);
+    const unsigned sides[] = {0x29,0x2b};
+    for (auto raw : sides) {
+        start(2);
+        fullTick = clockTick;
+        const unsigned prior = commands;
+        poll(0x42,30); poll(raw,20);
+        assert(w.baseline && !w.count && !w.latched);
+        poll(raw);
+        assert(commands == prior+6 && w.count == 1 && w.raw == raw);
+        assert(w.first == s.first && w.confirmed == clockTick && w.full == fullTick);
+        assert(!w.warning && !byPower && !w.restore);
+        poll(raw ^ 0x20,50); poll(raw,30);
+        assert(w.count == 1 && w.latched);
+        restoreKeys();
+        assert(w.entry == armcpu_sleep_stats.entries && w.restore == clockTick && !w.power);
+        start(raw);
+        assert(previousCandidate.count == 1 && previousCandidate.entry+1 == w.entry);
+        poll(raw,50);
+        assert(!w.baseline && !w.count && w.latched);
+        restoreKeys();
+    }
+    start(); poll(0,20);
+    poll(0x80); poll(0xab,30); poll(0x8b,20); poll(0x2b,40);
+    assert(w.warning && cc.guarded == 1 && !w.count);
+    poll(0,30); poll(0x8a); poll(0xcb,30);
+    assert(!w.count && cc.rejected == 1);
+    poll(0,30); poll(0x09,30); poll(0x29,40);
+    assert(s.inserts == 1 && !w.count); // historical CC and later VBUS
+    poll(0,30); poll(0x29,30);
+    assert(w.count == 1 && !w.full && w.confirmed == clockTick);
+    poll(0,20); poll(0x29,30);
+    assert(w.count == 1 && w.latched);
+    poll(0,30); poll(0x2b,30);
+    assert(w.count == 2 && w.raw == 0x29);
+    restoreKeys();
+
+    // Stale offline marker, transport invalidation and incomplete baseline.
+    g.before.tick = clockTick;
+    g.sleepUsb.begin(g.before, clockTick - 20ull*19200000 - 1);
+    start(); poll(0,20); poll(0x29,30);
+    assert(!w.baseline && !w.count && w.blocked == 1);
+    restoreKeys();
+    g.sleepUsb.begin(g.before, g.before.tick);
+    start(); poll(0,20); poll(0x29,20);
+    g.sleepUsb.stop = lapis_power::SleepUsb::Channel;
+    poll(0x29);
+    assert(w.baseline && !w.count && w.blocked == 1);
+    restoreKeys();
+    g.sleepUsb.begin(g.before, g.before.tick);
+    g.before.slots = 3;
+    start(); poll(0,20); poll(0x29,30);
+    assert(!w.baseline && !w.count);
+    restoreKeys();
+    g.before.slots = 4;
+    start(); poll(0,20); poll(0x29,29);
+    pon[6] = SK_PON_KPDPWR;
+    poll(0x29,1);
+    assert(powerPressed(27) && !w.count);
+    restoreKeys();
+    assert(w.power);
+    pon[6] = 0;
+
+    // All constant triples after a clean disconnect, without a full FIFO.
+    for (unsigned raw = 0; raw < 256; ++raw) {
+        start(); poll(0,20); poll(raw,30);
+        assert(w.count == unsigned(raw == 0x29 || raw == 0x2b));
+        assert(!byPower);
+        restoreKeys();
+    }
+
     const unsigned faults[] = {0,5,9,1};
     for (auto status : faults) {
         typecFault = nullptr; // simulate a new boot
@@ -308,7 +389,7 @@ int main() {
         port[2] = status;
         cost = status == 1 ? 19200 : 70;
         poll(0x29,100);
-        assert(!cc.events && s.stop && !s.inserts && s.samples == 1);
+        assert(!w.count && !cc.events && s.stop && !s.inserts && s.samples == 1);
         assert(!h.changes && h.exact89.high && !h.exact89.total && !h.exact89.firstOff);
         assert(h.exact89.hits == 1 && !h.vbus.hits);
         assert(!strcmp(s.stop,!status ? "timeout" : status == 5 ? "denied" :

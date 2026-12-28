@@ -8,7 +8,9 @@ static int powerApid;
 static LapisWakeFilter wakeFilter;
 static unsigned resumed, byPower;
 
-static bool sleepTypecEnabled;
+static bool sleepTypecEnabled, wakeTraceEnabled;
+static lapis_power::WakeCandidate wakeCandidate, previousCandidate;
+
 static lapis_power::TypecMap sleepMap;
 static lapis_power::TypecSleep sleepTypec;
 static const char *typecFault;
@@ -29,13 +31,20 @@ static void sampleSleepTypec(uint64_t full)
         s.stop = typecFault = one.status != SK_STATUS_DONE ? one.result : "slow";
         return;
     }
+    const unsigned strict = s.inserts, clean = s.cc.withVbus;
     s.observe(one.raw, now, full);
+    if (wakeTraceEnabled)
+        wakeCandidate.observe(s, strict, clean, lapis_power::transport, full);
 }
 
 static void prepareSleep()
 {
     lapis_power::trace.prepare(armcpu_sleep_stats.entries + 1, lapis_power::ticks());
     lapis_glink_boundary(false);
+    if (wakeTraceEnabled) {
+        previousCandidate = wakeCandidate;
+        wakeCandidate.begin(lapis_power::trace.entry, lapis_power::trace.sleep, lapis_power::transport);
+    }
     if (sleepTypecEnabled) {
         sleepTypec.begin(lapis_power::trace.entry);
         if (typecFault) sleepTypec.stop = typecFault;
@@ -62,6 +71,10 @@ static void restoreKeys()
 {
     lapis_power::trace.restore(lapis_power::ticks());
     lapis_glink_boundary(true);
+    if (wakeTraceEnabled) {
+        wakeCandidate.restore = lapis_power::trace.wake;
+        wakeCandidate.power = __atomic_load_n(&byPower, __ATOMIC_ACQUIRE);
+    }
     __atomic_store_n(&resumed,1,__ATOMIC_RELEASE);
 }
 #ifndef TB520FU_STANDBY_HOST_TEST
@@ -69,8 +82,32 @@ static const armcpu_sleep_board platform={prepareSleep,powerPressed,restoreKeys,
 
 extern "C" void lapis_iris33_standby(bool entering) __attribute__((weak_import));
 
+using CapTrace = lapis_power::CapabilityTrace;
+static CapTrace capabilities;
+static bool capabilityRegistered;
+static_assert(unsigned(kIOPMSystemCapabilityWillChange) == CapTrace::Will &&
+              unsigned(kIOPMSystemCapabilityDidChange) == CapTrace::Did, "capability flags");
+
+static IOReturn capabilityNotice(void *,void *,natural_t message,IOService *,void *arg,vm_size_t size)
+{
+    if (message == kIOMessageSystemCapabilityChange && arg &&
+        size >= sizeof(IOPMSystemCapabilityChangeParameters)) {
+        const auto *p = static_cast<const IOPMSystemCapabilityChangeParameters *>(arg);
+        capabilities.change(p->changeFlags, p->fromCapabilities, p->toCapabilities,
+                            armcpu_sleep_stats.entries, lapis_power::ticks());
+    }
+    return kIOReturnSuccess;
+}
+
 static IOReturn powerNotice(void *,void *,natural_t message,IOService *,void *,vm_size_t)
 {
+    if (wakeTraceEnabled) {
+        const unsigned kind = message == kIOMessageSystemWillSleep ? CapTrace::Sleeping :
+            message == kIOMessageSystemWillNotSleep ? CapTrace::Cancelled :
+            message == kIOMessageSystemWillPowerOn ? CapTrace::PowerOn :
+            message == kIOMessageSystemHasPoweredOn ? CapTrace::PoweredOn : 0u;
+        if (kind) capabilities.record(kind, 0, 0, armcpu_sleep_stats.entries, lapis_power::ticks());
+    }
     auto *root=IOService::getPMRootDomain();
     if (message==kIOMessageSystemWillSleep) {
         IOLog("lapis standby: sleeping entries=%u\n",armcpu_sleep_stats.entries);
@@ -104,6 +141,8 @@ static void armWake(const sk_arbiter &bus,int apid)
         IOLog("lapis standby: registration failed\n");
         return;
     }
+    if (wakeTraceEnabled)
+        capabilityRegistered = registerPrioritySleepWakeInterest(capabilityNotice,nullptr,nullptr) != nullptr;
     __atomic_store_n(&lapis_wake_ready,1,__ATOMIC_RELEASE);
     IOLog("lapis standby: PON armed apid=%d\n",apid);
 }
