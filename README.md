@@ -4,7 +4,7 @@
 
 **[当前构建教程和功能表](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/blob/main/README.zh-CN.md)** · [框架 dev](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/tree/dev) · [板级配置](board.toml) · [内核配置](configs/tb520fu_macos_defconfig) · [依赖锁](unixnu.lock)
 
-> 当前组合为框架 `3de9aa3`、设备 `88a410c`。仓内 [BUILD.md](BUILD.md) 记录历史组合 `9e010f6` 和 22 项运行时。当前开发版需要另备 Iris33 固件、支持录音的签名音频 HAL、对应 owner 缓存和含 `Adsp/sensors.pack` 的 23 项 addon。沿用原始 `board.toml`，无需执行旧教程的临时删参步骤。
+> 当前分支为 `dev`。见 [双版本构建说明](BUILD.md)，使用同名框架分支执行 `./build-tb520fu.sh dev`。保留默认传感器、120 Hz 和 23 项 addon。以下硬件记录来自历史开发版，分离后的镜像仅通过主机验证。
 
 ## 真机状态与代码入口
 

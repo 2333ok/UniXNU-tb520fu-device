@@ -1,0 +1,16 @@
+[build]
+device = "../../work/tb520fu-main"
+dtb = "device-dump/live.dtb"
+ipsw = "UniversalMac_27.3_26C5035r_Restore.ipsw"
+kernelcache = "../../build/tb520fu-dev/ipsw/26C5035r/kernelcache.decompressed"
+gpu_backend = "native"
+jobs = 8
+target = "RELEASE"
+uefi = "../../build/tb520fu-main/uefi-sheng"
+unique_chip_id = ""  # Required: supply a private platform seed locally.
+data_ramdisk = "data.dbr"
+trust_cache = "trust-cache.bin"
+owner_trust_cache = "../../build/tb520fu-dev/combo1/hal/owner.bin"
+gpu_addon = "../../build/tb520fu-dev/combo1/addon.bin"
+out = "../../build/tb520fu-main"
+kernel_args = ["deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,/System/Applications/Weather.app/Contents/MacOS/Weather"]
