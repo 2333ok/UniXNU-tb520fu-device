@@ -84,6 +84,16 @@ static void reportSleepTypec()
              (unsigned long long)cc.late);
     keysDevice->setProperty("LapisTraceTypecStableCC", text);
 
+    const auto &r = s.refusal;
+    snprintf(text, sizeof text, "entry=%u rejected=%u prior=%llu:%02x first=%llu:%02x "
+             "streak=%u orientation=%u guard=%u n=%u next=%llu:%02x,%llu:%02x,%llu:%02x",
+             s.entry, cc.rejected, (unsigned long long)r.prior, r.previous,
+             (unsigned long long)r.tick, r.raw, r.streak, r.orientation, (unsigned)r.guarded,
+             r.count, (unsigned long long)r.next[0], r.following[0],
+             (unsigned long long)r.next[1], r.following[1],
+             (unsigned long long)r.next[2], r.following[2]);
+    keysDevice->setProperty("LapisTraceTypecReject", text);
+
     const auto &h = s.history;
     const auto signal = [&](const char *key, const lapis_power::TypecSignal &v) {
         snprintf(text, sizeof text, "entry=%u hits=%u runs=%u rises=%u falls=%u high=%u "

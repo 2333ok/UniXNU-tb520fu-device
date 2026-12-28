@@ -115,6 +115,13 @@ struct TypecStableCc {
 };
 
 struct TypecSleep {
+    // Freeze the first refusal and its neighbours before VBUS chatter
+    // overwrites the edge ring. Never feed this back into qualification.
+    struct Refusal {
+        uint64_t prior, tick, next[3];
+        unsigned previous, raw, following[3], count, streak, orientation;
+        bool guarded;
+    } refusal;
     TypecStableCc cc;
     TypecHistory history;
     uint64_t baseTick, last, full, clearAfterFull, first, stable, late, detached, candidate, maxCost;
@@ -144,6 +151,7 @@ struct TypecSleep {
     void observe(unsigned value, uint64_t now, uint64_t fourFull) {
         if (stop) return;
         const unsigned previous = raw;
+        const auto prior = last;
         history.record(value, previous, !samples, now, last);
         raw = value;
         last = now;
@@ -155,7 +163,22 @@ struct TypecSleep {
             full = fourFull;
             absent = 0; // require a fresh stable disconnected interval
         }
+        const auto streakBefore = cc.streak;
+        const auto rejectedBefore = cc.rejected;
         cc.sample(raw, now, fourFull, clearAfterFull);
+        auto &r = refusal;
+        if (!rejectedBefore && cc.rejected) {
+            r.prior = prior;
+            r.previous = previous;
+            r.tick = now;
+            r.raw = raw;
+            r.streak = streakBefore;
+            r.orientation = cc.orientation;
+            r.guarded = cc.guard;
+        } else if (rejectedBefore && r.count < 3) {
+            r.next[r.count] = now;
+            r.following[r.count++] = raw;
+        }
         // B-093: while unplugged both direction and role can toggle.
         if ((raw & ~0x42u) == 0) {
             streak = 0;

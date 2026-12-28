@@ -347,6 +347,37 @@ int main() {
     assert(w.count == 2 && w.raw == 0x29);
     restoreKeys();
 
+    // B-103: exhaust a single unknown pre-attach sample. Reproducing
+    // the aggregate counters does not identify the actual missing byte.
+    for (auto side : sides) {
+        for (unsigned prefix = 0; prefix < 256; ++prefix) {
+            start(2);
+            assert(!s.refusal.count && !s.refusal.tick);
+            fullTick = clockTick;
+            poll(0x42,30);
+            const auto before = s.last;
+            poll(prefix);
+            const auto refused = s.last;
+            poll(side,30);
+            const bool match = s.inserts && cc.rejected && !cc.events && !w.count &&
+                !w.warning && s.history.cc.first == s.first && s.history.vbus.first == s.first;
+            assert(match == (prefix == 8 || prefix == 10));
+            if (match) {
+                for (unsigned i=0; i<40; ++i) poll(side ^ ((i&1)*0x20));
+                poll(0,30); poll(0x8a);
+                const auto &r = s.refusal;
+                assert(cc.rejected == 2 && r.tick == refused && r.raw == prefix);
+                assert(r.prior == before && r.previous == 0x42 && !r.guarded && !r.streak);
+                assert(r.count == 3 && r.next[0] == s.first && r.next[2] == s.stable);
+                for (auto v : r.following) assert(v == side);
+            }
+            restoreKeys();
+        }
+    }
+    start(); poll(0,30); poll(0x8a); poll(0xcb);
+    assert(s.refusal.guarded && s.refusal.count == 1 && !w.count);
+    restoreKeys();
+
     // Stale offline marker, transport invalidation and incomplete baseline.
     g.before.tick = clockTick;
     g.sleepUsb.begin(g.before, clockTick - 20ull*19200000 - 1);
