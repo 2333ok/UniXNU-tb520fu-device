@@ -7,6 +7,7 @@
 // 26C5035r (verified delta -0x426e788 in local kernelcache.decompressed) overriding slots 7, 292,
 // 419, 420, and 421.
 #include "Tb520fuOtgAbi.h"
+#include "Tb520fuOtgRole.h"
 #include "Tb520fuPs5169.h"
 #include "QcomRpmh.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -75,11 +76,7 @@ constexpr uint32_t kCbTlbiAsid = 0x610u;
 constexpr uint32_t kCbTlbSync = 0x7f0u;
 constexpr uint32_t kCbTlbStatus = 0x7f4u;
 
-enum OtgRole : int {
-    kRoleDevice = 0,
-    kRoleHost = 1,
-    kRoleBlocked = 2,
-};
+using namespace tb520fu_otg;
 
 struct MmioRegion {
     IOMemoryMap *map;
@@ -1048,14 +1045,20 @@ static Tb520fuOtgStatus *gStatusSvc = nullptr;
 static MmioRegion gXhciRegs = {};
 static MmioRegion gGicDist = {};
 
+// Updated and published only by the role worker. Distinguish a missing
+// Apple port service from a port with no enumerated IOUSBHostDevice.
+static uint32_t gMatchedPorts[2], gHostStarts;
+
 static void pinUsbPortsOn()
 {
     static const char *const kPortClasses[2] = { "AppleUSB20XHCIPort", "AppleUSB30XHCIPort" };
     for (unsigned c = 0; c < 2; ++c) {
+        gMatchedPorts[c] = 0;
         OSDictionary *match = IOService::serviceMatching(kPortClasses[c]);
         OSIterator *it = match ? IOService::getMatchingServices(match) : nullptr;
         while (OSObject *obj = it ? it->getNextObject() : nullptr) {
             if (IOService *port = OSDynamicCast(IOService, obj)) {
+                ++gMatchedPorts[c];
                 (void)port->setIdleTimerPeriod(0);
                 if (port->getPowerState() != 3ul) {
                     (void)port->changePowerStateTo(3);
@@ -1097,6 +1100,9 @@ static void updateHostTelemetry()
         OSSafeReleaseNULL(match);
     }
     if (gStatusSvc) {
+        gStatusSvc->setProperty("Tb520fuOtgHostStarts", static_cast<uint64_t>(gHostStarts), 32);
+        gStatusSvc->setProperty("Tb520fuOtgUsb2Ports", static_cast<uint64_t>(gRoleApplied == kRoleHost ? gMatchedPorts[0] : 0), 32);
+        gStatusSvc->setProperty("Tb520fuOtgUsb3Ports", static_cast<uint64_t>(gRoleApplied == kRoleHost ? gMatchedPorts[1] : 0), 32);
         gStatusSvc->publishState(static_cast<int>(gOtgMode), gRoleApplied, gOtgStage,
                                  __atomic_load_n(&gLastUcsiStatus, __ATOMIC_ACQUIRE),
                                  usbcmd, usbsts, p1, p2, devCount, lastVidPid,
@@ -1228,6 +1234,7 @@ static OtgRole enterHostMode()
 
     if (started) {
         __atomic_store_n(&gSecondaryKicks, 0u, __ATOMIC_RELAXED);
+        ++gHostStarts;
         gOtgStage = 20;
         MmioRegion gbl = {}, scratch = {};
         if (mapMmio(gbl, kDwc3GlobalBase, 0x2000) && mapMmio(scratch, kQscratchBase & ~0xfffULL, 0x1000)) {
@@ -1475,13 +1482,8 @@ extern "C" void tb520fu_otg_ucsi_update(int connected, int usb, int partner, uin
         IOLockUnlock(gRoleLock);
         return;
     }
-    int nextRole = gRoleWanted;
     gCableDetached = connected == 0;
-    if (connected != 0 && (partner == 2 || partner == 4)) {
-        nextRole = kRoleHost;
-    } else if (connected != 0 && partner == 1) {
-        nextRole = kRoleDevice;
-    }
+    const int nextRole = requestedRole(gRoleWanted, connected, usb, partner);
     if (gRoleWanted != nextRole) {
         printf("TB520FU OTG: UCSI conn=%d usb=%d partner=%d status=%08x -> role=%s\n",
                connected, usb, partner, status, nextRole == kRoleHost ? "host" : "device");

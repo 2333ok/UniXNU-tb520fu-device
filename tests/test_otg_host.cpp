@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Host unit tests for TB520FU USB-C OTG: QcomUcsi PPM handshake/role detection + PS5169 redriver.
 #include "../package/Tb520fuOtg/Tb520fuPs5169.h"
-#include "../package/Tb520fuPower/QcomUcsi.h"
+#include "../package/Tb520fuOtg/Tb520fuOtgRole.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -132,8 +132,39 @@ static void test_ucsi_handshake_and_roles()
     assert(u.state == kUcsiReady && u.changes == 1u);
 }
 
+static void test_lapis_roles()
+{
+    using namespace tb520fu_otg;
+    auto update = [](int current, uint32_t status) {
+        QcomUcsi u{};
+        uint8_t bytes[8]{};
+        ucsi_put32(bytes, status);
+        ucsi_parse_status(&u, bytes, sizeof bytes);
+        return requestedRole(current, u.connected, u.usb, u.partner);
+    };
+    int role = kRoleDevice;
+    const uint32_t charger[] = {0x200b0a04, 0x400b0800, 0x400b0000, 0x00005804};
+    for (auto s : charger) {
+        role = update(role, s);
+        assert(role == kRoleDevice);
+    }
+    role = update(role, 0x803d5804); // B-100 cable + USB keyboard
+    assert(role == kRoleHost);
+    assert(update(role, 0x400b0800) == kRoleHost); // no forced teardown
+    assert(update(role, 0) == kRoleHost);
+    assert(update(role, 0x20295804) == kRoleDevice); // PC
+    for (unsigned bits=0; bits<32; ++bits) {
+        const unsigned partner = bits >> 2;
+        const uint32_t status = (partner << 29) | ((bits & 2) << 20) | ((bits & 1) << 19);
+        const bool host = (bits & 3) == 3 && (partner == 2 || partner == 4);
+        assert(update(kRoleDevice, status) == (host ? kRoleHost : kRoleDevice));
+        assert(update(kRoleBlocked, status) == kRoleBlocked);
+    }
+}
+
 int main()
 {
+    test_lapis_roles();
     test_ps5169();
     test_ucsi_handshake_and_roles();
     printf("PASS: test_otg_host\n");
