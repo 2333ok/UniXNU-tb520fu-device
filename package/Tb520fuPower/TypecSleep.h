@@ -4,7 +4,58 @@
 #include <stdint.h>
 
 namespace lapis_power {
+// Count spans between consecutive positive samples only. Never extend a
+// run to the next low sample, a failed transaction, or the wake boundary.
+struct TypecSignal {
+    uint64_t first, firstLast, firstOff, last, since, total, longest;
+    unsigned hits, runs, rises, falls;
+    bool high;
+
+    void sample(bool on, bool baseline, uint64_t now) {
+        if (on) {
+            if (!high) {
+                if (!baseline) ++rises;
+                if (!runs++) first = now;
+                since = now;
+            } else {
+                total += now - last;
+            }
+            if (runs == 1) firstLast = now;
+            if (now - since > longest) longest = now - since;
+            ++hits;
+            last = now;
+        } else if (high) {
+            if (!falls++) firstOff = now;
+        }
+        high = on;
+    }
+};
+
+struct TypecHistory {
+    // Role/direction can toggle indefinitely while unplugged. Keep aggregate
+    // evidence even when the raw transition ring has wrapped.
+    static constexpr unsigned capacity = 12;
+    struct Edge { uint64_t tick; unsigned from, to; };
+    Edge edges[capacity];
+    unsigned changes;
+    uint64_t maxGap;
+    TypecSignal exact89, cc, vbus, bit7;
+
+    void record(unsigned value, unsigned previous, bool baseline, uint64_t now, uint64_t prior) {
+        if (!baseline) {
+            if (now - prior > maxGap) maxGap = now - prior;
+            if (value != previous)
+                edges[changes++ % capacity] = {now, previous, value};
+        }
+        exact89.sample(value == 0x89, baseline, now);
+        cc.sample(value & 1, baseline, now);
+        vbus.sample(value & 0x20, baseline, now);
+        bit7.sample(value & 0x80, baseline, now);
+    }
+};
+
 struct TypecSleep {
+    TypecHistory history;
     uint64_t baseTick, last, full, clearAfterFull, first, stable, late, detached, candidate, maxCost;
     uint64_t lateFirst;
     unsigned stableRaw, lateRaw;
@@ -31,6 +82,7 @@ struct TypecSleep {
     void observe(unsigned value, uint64_t now, uint64_t fourFull) {
         if (stop) return;
         const unsigned previous = raw;
+        history.record(value, previous, !samples, now, last);
         raw = value;
         last = now;
         if (!samples++) {

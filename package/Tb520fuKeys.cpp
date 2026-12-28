@@ -75,6 +75,39 @@ static void reportSleepTypec()
              (unsigned long long)s.detached, s.inserts, s.skipped,
              (unsigned long long)s.maxCost);
     keysDevice->setProperty("LapisTraceSleepTypec", text);
+
+    const auto &h = s.history;
+    const auto signal = [&](const char *key, const lapis_power::TypecSignal &v) {
+        snprintf(text, sizeof text, "entry=%u hits=%u runs=%u rises=%u falls=%u high=%u "
+                 "first=%llu firstLast=%llu firstOff=%llu firstSpan=%llu last=%llu "
+                 "lastStart=%llu total=%llu longest=%llu",
+                 s.entry, v.hits, v.runs, v.rises, v.falls, (unsigned)v.high,
+                 (unsigned long long)v.first, (unsigned long long)v.firstLast,
+                 (unsigned long long)v.firstOff, (unsigned long long)(v.firstLast - v.first),
+                 (unsigned long long)v.last, (unsigned long long)v.since,
+                 (unsigned long long)v.total, (unsigned long long)v.longest);
+        keysDevice->setProperty(key, text);
+    };
+    signal("LapisTraceTypec89", h.exact89);
+    signal("LapisTraceTypecCC", h.cc);
+    signal("LapisTraceTypecVBUS", h.vbus);
+    signal("LapisTraceTypecBit7", h.bit7);
+
+    const unsigned cap = lapis_power::TypecHistory::capacity;
+    const unsigned dropped = h.changes > cap ? h.changes - cap : 0;
+    int used = snprintf(text, sizeof text, "entry=%u changes=%u dropped=%u maxGap=%llu",
+                        s.entry, h.changes, dropped, (unsigned long long)h.maxGap);
+    // Allow even full-width unsigned fields plus the trailing NUL.
+    constexpr unsigned edgeBytes = 40;
+    static_assert(128 + cap * edgeBytes <= sizeof text, "Type-C history report capacity");
+    for (unsigned i = dropped; i < h.changes && used > 0 && (unsigned)used <= sizeof text - edgeBytes; ++i) {
+        const auto &edge = h.edges[i % cap];
+        const int n = snprintf(text + used, sizeof text - used, " %llu:%02x>%02x",
+                               (unsigned long long)edge.tick, edge.from, edge.to);
+        if (n < 0 || (unsigned)n >= sizeof text - used) break;
+        used += n;
+    }
+    keysDevice->setProperty("LapisTraceTypecEdges", text);
 }
 
 void run()

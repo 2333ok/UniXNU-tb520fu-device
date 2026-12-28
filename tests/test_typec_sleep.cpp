@@ -166,15 +166,82 @@ int main() {
     assert(s.inserts == 1 && !s.late); // GLINK unavailable
     restoreKeys();
 
+    // Reproduce the B-095 end byte without inventing a valid sink edge.
+    // A baseline is a sample, never a synthetic rising edge.
+    start(0x02);
+    const auto &h = s.history;
+    assert(!h.changes && !h.exact89.hits);
+    fullTick = clockTick;
+    poll(0x42,30);
+    const auto priorCommands = commands;
+    poll(0x89);
+    const auto first89 = clockTick;
+    poll(0x89,20);
+    const auto last89 = clockTick;
+    assert(h.exact89.first == first89 && h.exact89.firstLast == last89);
+    assert(h.exact89.total == last89-first89 && h.exact89.high && !h.exact89.firstOff);
+    assert(h.cc.first == first89 && h.bit7.first == first89 && !h.vbus.hits);
+    assert(commands == priorCommands+3 && !s.inserts && !s.late);
+    // Bit 1 changes the byte without changing any tracked bit.
+    poll(0x8b);
+    assert(h.exact89.firstOff == clockTick && !h.exact89.high);
+    assert(h.cc.high && h.bit7.high && h.cc.runs == 1 && h.bit7.runs == 1);
+    poll(0xa9);
+    assert(h.vbus.first == clockTick && h.vbus.rises == 1 && h.bit7.high);
+    poll(0x29);
+    assert(!h.bit7.high && h.bit7.falls == 1 && h.cc.high && h.vbus.high);
+    poll(0x89);
+    const auto second = clockTick;
+    assert(h.vbus.falls == 1 && h.exact89.runs == 2 && !h.vbus.high);
+    poll(0x89);
+    assert(h.exact89.total == last89-first89 + clockTick-second);
+    assert(h.exact89.longest == last89-first89 && h.exact89.firstLast == last89);
+    const auto observed = h.exact89.total;
+    poll(0x00,9);
+    pon[2] = 5;
+    poll(0,1);
+    pon[2] = 1;
+    poll(0x00);
+    assert(h.exact89.total == observed && h.exact89.falls == 2);
+    assert(h.maxGap == 20*384000+cost && !h.cc.high);
+    assert(h.changes == 7);
+    const auto previousChanges = h.changes;
+    for (unsigned i=0; i<100; ++i) poll(i & 1 ? 0x02 : 0x42);
+    assert(h.changes == previousChanges+100 && h.exact89.first == first89 && h.exact89.hits == 5);
+    assert(h.cc.rises == 1 && h.cc.falls == 1 && !s.inserts && !s.late);
+    for (unsigned i=h.changes-h.capacity; i<h.changes; ++i) {
+        const auto &e = h.edges[i%h.capacity];
+        assert(e.tick == clockTick - (h.changes-1-i)*(10*384000+cost));
+        assert(e.to == ((i-previousChanges) & 1 ? 0x02u : 0x42u) && e.from == (e.to ^ 0x40));
+    }
+    restoreKeys();
+    start(0x89);
+    assert(!h.changes && !h.maxGap && !h.exact89.rises && h.exact89.runs == 1);
+    assert(h.exact89.first == s.baseTick && !h.exact89.total);
+    poll(0x89);
+    const auto openSpan = h.exact89.total;
+    clockTick += 19200000;
+    restoreKeys();
+    assert(h.exact89.high && !h.exact89.firstOff && h.exact89.total == openSpan);
+    assert(!s.inserts && !byPower);
+    start();
+    assert(!h.exact89.hits && !h.exact89.first && !h.exact89.high && !h.changes);
+    poll(0x89);
+    poll(0);
+    assert(h.exact89.hits == 1 && h.exact89.firstOff && !h.exact89.total);
+    restoreKeys();
+
     const unsigned faults[] = {0,5,9,1};
     for (auto status : faults) {
         typecFault = nullptr; // simulate a new boot
-        start();
+        start(0x89);
         const auto prior = statusReads;
         port[2] = status;
         cost = status == 1 ? 19200 : 70;
         poll(0x29,100);
         assert(s.stop && !s.inserts && s.samples == 1);
+        assert(!h.changes && h.exact89.high && !h.exact89.total && !h.exact89.firstOff);
+        assert(h.exact89.hits == 1 && !h.vbus.hits);
         assert(!strcmp(s.stop,!status ? "timeout" : status == 5 ? "denied" :
                        status == 1 ? "slow" : "error"));
         assert(statusReads - prior == (status ? 1 : 256));
@@ -183,7 +250,7 @@ int main() {
         port[2] = 1;
         cost = 70;
         start(); poll(0x2b,50);
-        assert(s.stop && !s.samples && commands == count);
+        assert(s.stop && !s.samples && !h.exact89.hits && !h.changes && commands == count);
         restoreKeys();
     }
     typecFault = nullptr;
