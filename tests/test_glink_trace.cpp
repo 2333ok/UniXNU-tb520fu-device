@@ -2,6 +2,7 @@
 // Synthetic FIFOs following OnePlus Sm8750Power/tests/glink_return_host.c.
 #include "../package/Tb520fuPower/GlinkTrace.h"
 #include "../package/Tb520fuPower/ChargeTrace.h"
+#include "../package/Tb520fuPower/TypecSleep.h"
 #include <cassert>
 #include <cstring>
 using lapis_power::GlinkTrace;
@@ -111,9 +112,23 @@ static void testSleepUsb() {
     for (unsigned id=1; id<=4; ++id) late.notify(id,BmBatteryGet);
     u.poll(late.g,empty,200);
     assert(u.full==200 && !u.usb && !u.request);
+    // B-085: all four battery intents occupied before USB insertion.
+    // The AP can only see the request, not the eventual USB notification.
+    lapis_power::TypecSleep hw{};
+    hw.begin(3);
+    hw.observe(0x02,210,u.full);
+    hw.observe(0x42,220,u.full);
+    hw.observe(0x02,230,u.full);
     late.header(QCOM_GLINK_RX_INTENT_REQ,560);
     for (unsigned i=0;i<3000;++i) u.poll(late.g,empty,300+i);
     assert(u.request==300 && u.scans==2 && !u.usb && !u.ucsi && !u.stop);
+    hw.observe(0x29,3301,u.full);
+    hw.observe(0x29,3302,u.full);
+    assert(!hw.stable && !hw.late);
+    hw.observe(0x29,3303,u.full);
+    assert(hw.full == 200 && hw.clearAfterFull == 230 && hw.first == 3301);
+    assert(hw.stable == 3303 && hw.late == 3303 && hw.inserts == 1);
+    assert(!u.usb && !u.ucsi && u.scans == 2);
     assert(late.rh==136 && !late.rt && !late.th && !callbacks && !kicks);
     assert(qcom_glink_poll(&late.g)==5 && callbacks==4);
     assert(delivered.events[BatteryNotify].total==4 && !delivered.events[UsbNotify].total);

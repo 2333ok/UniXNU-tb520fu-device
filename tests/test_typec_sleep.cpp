@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Run the actual parked-CPU callbacks against synthetic PON/Type-C channels.
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include "../package/LapisStandby.h"
+#include "../package/Tb520fuPower/PowerTrace.h"
+#include "../package/Tb520fuPower/TypecSleep.h"
+
+static unsigned core[0x3000/4], cfg[0x4000/4], obs[0x8000/4];
+static auto *const pon = obs + 533*8;
+static auto *const port = obs + 639*8;
+static unsigned commands, ponReads, glinkPolls, statusReads;
+static uint64_t clockTick, fullTick, cost;
+static unsigned rd(volatile unsigned *p) {
+    if (p == port+2) ++statusReads;
+    if (p == port+6) assert(port[2] == 1);
+    return *p;
+}
+static void wr(volatile unsigned *p, unsigned v) {
+    if (p == pon) {
+        assert(v == 0x08000100);
+        ++ponReads;
+    } else {
+        assert(p == port && v == 0x080000b0);
+        ++commands;
+        clockTick += cost;
+    }
+}
+#define TB520FU_SPMI_READ32(p) rd(p)
+#define TB520FU_SPMI_WRITE32(p,v) wr(p,v)
+#define TB520FU_SPMI_BARRIER() ((void)0)
+#include "../package/Tb520fuPower/TypecProbe.h"
+namespace lapis_power {
+Trace trace{};
+#if !defined(__aarch64__) && !defined(__arm64__)
+inline uint64_t ticks() { return clockTick; }
+#else
+// Substitute the deterministic test clock on ARM hosts too.
+inline uint64_t mockTicks() { return clockTick; }
+#define ticks mockTicks
+#endif
+}
+static struct { unsigned entries; } armcpu_sleep_stats;
+extern "C" void lapis_glink_boundary(bool restore) {
+    if (restore) ++armcpu_sleep_stats.entries;
+    else fullTick = 0;
+}
+extern "C" uint64_t lapis_glink_sleep_tick() {
+    ++glinkPolls;
+    return fullTick;
+}
+#define TB520FU_STANDBY_HOST_TEST
+#include "../package/LapisStandby.inc"
+
+static void poll(unsigned raw, unsigned n = 10) {
+    port[6] = raw;
+    for (unsigned i=0; i<n; ++i) {
+        clockTick += 384000;
+        assert(!powerPressed(27)); // even a stable insert must not wake
+    }
+}
+static void start(unsigned raw = 0) {
+    port[6] = raw;
+    prepareSleep();
+    assert(!byPower);
+    if (sleepTypecEnabled) assert(sleepTypec.entry == armcpu_sleep_stats.entries+1);
+}
+int main() {
+    core[0] = SK_VERSION_V7_MIN;
+    core[1] = 896;
+    core[SK_APID_MAP/4+511] = 0x01072b00;
+    core[SK_APID_MAP/4+639] = 0x72b00;
+    cfg[511] = 3;
+    pon[2] = port[2] = 1;
+    powerApid = 533;
+    observerBus = {core,obs,cfg,0};
+    sleepMap = lapis_power::inspectTypecMap(observerBus);
+    clockTick = 100;
+    cost = 70;
+    start();
+    poll(0x29,100);
+    assert(!commands && ponReads == 100 && glinkPolls == 100);
+    restoreKeys();
+    sleepTypecEnabled = true;
+    auto &s = sleepTypec;
+    start(0x42);
+    assert(s.samples == 1 && s.base == 0x42 && s.maxCost == cost);
+    assert(!powerPressed(32) && ponReads == 100);
+    poll(2,9);
+    assert(commands == 1);
+    poll(2,1);
+    assert(commands == 2);
+    // Replay a long disconnected interval with role toggles and no FIFO progress.
+    for (unsigned i=0;i<3000;++i) poll(i & 1 ? 0x42 : 2);
+    assert(!s.inserts && !s.stop && s.samples == 3002);
+    fullTick = clockTick;
+    for (unsigned i=0;i<1500;++i) poll(i & 1 ? 0x40 : 0);
+    assert(s.clearAfterFull > fullTick && !s.inserts);
+    poll(0x29,20);
+    poll(0x2b,20); // direction change must restart confirmation
+    assert(!s.inserts);
+    poll(0x2b);
+    assert(s.full == fullTick && s.first > s.clearAfterFull && s.stable == s.late);
+    assert(s.stable == clockTick && s.inserts == 1 && !byPower);
+    assert(s.stableRaw == 0x2b && s.lateRaw == 0x2b && s.lateFirst == s.first);
+    const auto edge = s.late;
+    poll(0x2b,100);
+    poll(0x00); poll(0x40); poll(0x00);
+    assert(s.detached == clockTick && s.detached > edge);
+    poll(0x29,30);
+    assert(s.inserts == 2 && s.late == edge);
+
+    // The first half of a power press, and a failed PON read, suppress sampling.
+    poll(0,9);
+    const auto before = commands;
+    pon[2] = 5;
+    poll(0,1);
+    pon[2] = 1;
+    poll(0,9);
+    pon[6] = SK_PON_KPDPWR;
+    poll(0,1);
+    assert(powerPressed(27) && byPower && s.skipped == 2);
+    restoreKeys();
+    assert(resumed && commands == before && s.last <= lapis_power::trace.wake);
+    pon[6] = 0;
+    start(0x29);
+    fullTick = clockTick;
+    poll(0x29,500);
+    assert(!s.late && !s.stable && !s.clearAfterFull && !s.inserts);
+    restoreKeys();
+
+    start();
+    poll(0x40,20);
+    fullTick = clockTick;
+    poll(0x29,30); // simultaneous observation does not prove a late insert
+    assert(s.inserts == 1 && s.stable && !s.late && !s.clearAfterFull);
+    restoreKeys();
+
+    // Preserve both edges when the first insertion predates saturation.
+    start();
+    poll(0x02,20); poll(0x29,30);
+    fullTick = clockTick + 384000; // following PPI, after the first edge
+    poll(0x29,30);
+    assert(!s.late && !s.clearAfterFull);
+    poll(0x42,30); poll(0x2b,30);
+    assert(s.inserts == 2 && s.stable < s.full && s.stableRaw == 0x29);
+    assert(s.clearAfterFull > s.full && s.lateFirst > s.clearAfterFull);
+    assert(s.late > s.lateFirst && s.lateRaw == 0x2b);
+    restoreKeys();
+
+    // All 254 non-sink bytes, including OTG and fault bits.
+    for (unsigned i=0;i<256;++i) {
+        if (i == 0x29 || i == 0x2b) continue;
+        start();
+        poll(0,20);
+        poll(i,30);
+        assert(!s.inserts);
+        restoreKeys();
+    }
+    start();
+    poll(0,20);
+    poll(0x69,30); poll(0x29,30);
+    assert(!s.stable);
+    poll(0,30); poll(0x29,30);
+    assert(s.inserts == 1 && !s.late); // GLINK unavailable
+    restoreKeys();
+
+    const unsigned faults[] = {0,5,9,1};
+    for (auto status : faults) {
+        typecFault = nullptr; // simulate a new boot
+        start();
+        const auto prior = statusReads;
+        port[2] = status;
+        cost = status == 1 ? 19200 : 70;
+        poll(0x29,100);
+        assert(s.stop && !s.inserts && s.samples == 1);
+        assert(!strcmp(s.stop,!status ? "timeout" : status == 5 ? "denied" :
+                       status == 1 ? "slow" : "error"));
+        assert(statusReads - prior == (status ? 1 : 256));
+        const auto count = commands;
+        restoreKeys();
+        port[2] = 1;
+        cost = 70;
+        start(); poll(0x2b,50);
+        assert(s.stop && !s.samples && commands == count);
+        restoreKeys();
+    }
+    typecFault = nullptr;
+    cfg[639] = 3;
+    const auto count = commands;
+    start();
+    assert(!strcmp(s.stop,"mapping") && commands == count);
+    puts("PASS Type-C sleep: parked callbacks, late insert, fault latch, PON only");
+}

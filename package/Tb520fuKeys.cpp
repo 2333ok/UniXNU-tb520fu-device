@@ -10,6 +10,7 @@
 #include "Tb520fuKeys.h"
 #include <pexpert/pexpert.h>
 #include "Tb520fuPower/TypecProbe.h"
+#include "Tb520fuPower/TypecSleep.h"
 
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -59,6 +60,23 @@ struct Window {
 
 #include "LapisStandby.inc"
 
+// Publish only from the resumed worker. No restore-time SPMI read.
+static void reportSleepTypec()
+{
+    const auto s = sleepTypec;
+    char text[640];
+    snprintf(text, sizeof text, "entry=%u apid=%d n=%u stop=%s status=0x%x base=0x%02x raw=0x%02x "
+             "baseTick=%llu last=%llu full=%llu clearAfterFull=%llu first=%llu stable=%llu "
+             "stableRaw=0x%02x lateFirst=%llu late=%llu lateRaw=0x%02x detached=%llu inserts=%u skipped=%u maxCost=%llu",
+             s.entry, sleepMap.localApid, s.samples, s.stop ? s.stop : "none", s.status, s.base, s.raw,
+             (unsigned long long)s.baseTick, (unsigned long long)s.last, (unsigned long long)s.full,
+             (unsigned long long)s.clearAfterFull, (unsigned long long)s.first, (unsigned long long)s.stable,
+             s.stableRaw, (unsigned long long)s.lateFirst, (unsigned long long)s.late, s.lateRaw,
+             (unsigned long long)s.detached, s.inserts, s.skipped,
+             (unsigned long long)s.maxCost);
+    keysDevice->setProperty("LapisTraceSleepTypec", text);
+}
+
 void run()
 {
     // live.dts qcom,spmi@c42d000, bus 0 EE 0. Only map the observer slice for EE 0.
@@ -87,9 +105,13 @@ void run()
         return;
     }
     keysDevice->setProperty("LapisTypecMap",typec);
-    armWake(arbiter,keys.pon);
     unsigned probeArg = 0, ticks = 0;
     const bool probeEnabled = PE_parse_boot_argn("lapis-typec-ro", &probeArg, sizeof(probeArg)) && probeArg == 1;
+    unsigned sleepArg = 0;
+    sleepMap = m;
+    sleepTypecEnabled = !probeEnabled &&
+        PE_parse_boot_argn("lapis-typec-sleep", &sleepArg, sizeof sleepArg) && sleepArg == 1;
+    armWake(arbiter,keys.pon);
     lapis_power::TypecProbe probe{};
     unsigned promote=0;
     State state{};
@@ -99,6 +121,7 @@ void run()
         IOSleep(15);
         if (__atomic_exchange_n(&resumed,0,__ATOMIC_ACQ_REL)) {
             state.reset();
+            if (sleepTypecEnabled) reportSleepTypec();
             if (__atomic_load_n(&byPower,__ATOMIC_ACQUIRE)) promote=15;
         }
         if (promote) {

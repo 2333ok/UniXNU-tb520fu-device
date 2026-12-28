@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Awake-only PM8550B diagnostic. Linux pm8550b.dtsi, qcom_pmic_typec_port.c
+// PM8550B read-only diagnostic. Linux pm8550b.dtsi, qcom_pmic_typec_port.c
 // and spmi-pmic-arb.c (v7). No IRQ, configuration or power policy changes.
 #pragma once
 #include "TypecMap.h"
@@ -20,7 +20,7 @@ struct TypecProbe {
     bool stopped = false;
 
     // Require the B-088 topology, rediscover APIDs instead of fixing addresses.
-    // Only the keys worker can issue a transaction; never call from standby.
+    // The awake and parked-CPU diagnostics are mutually exclusive.
     void sample(const sk_arbiter &bus, const TypecMap &m) {
         if (stopped) return;
         stopped = true;

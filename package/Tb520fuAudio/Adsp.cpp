@@ -792,9 +792,11 @@ extern "C" int tb710fu_adsp_is_ready(void) {
 
 // Board callbacks only, with all other CPUs parked and SPI delivery disabled.
 extern "C" uint64_t lapis_take_disconnected_tick(void);
-extern "C" void lapis_glink_sleep_tick(void) {
+extern "C" uint64_t lapis_glink_sleep_tick(void) {
     auto &t = lapis_power::transport;
     if (t.sleepUsb.due()) t.sleepUsb.poll(gGlink, t.before, lapis_power::ticks());
+    // Only a valid in-sleep observation can qualify a late Type-C edge.
+    return !t.sleepUsb.stop && t.before.slots == 4 ? t.sleepUsb.full : 0;
 }
 
 extern "C" void lapis_glink_boundary(bool restoring) {
