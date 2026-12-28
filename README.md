@@ -1,35 +1,48 @@
-# Lenovo TB520FU 上的 UniXNU macOS 27.3
+# Lenovo TB520FU · macOS 27.3 设备仓
 
-Lenovo Yoga Tab Plus / YOGA Pad Pro（TB520FU，`lapis`，骁龙 8 Gen 3）的 Format 2 设备仓。目标系统为 **macOS 27.3（26C5035r）**。天马屏真机已从 UFS 启动到桌面，默认 **120 Hz**。这是开发版本，仍有可导致整机卡死的问题。
+这是 Yoga Tab Plus / YOGA Pad Pro（`lapis`，SM8650）的 Format 2 板级仓库。目标系统 `26C5035r`，实测天马 NT36532 面板，默认 120 Hz。
 
-**[构建指南](BUILD.md)** · [配套框架 dev](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/tree/dev) · [板级配置](board.toml) · [内核配置](configs/tb520fu_macos_defconfig) · [测试](tests/)
+**[当前构建教程和功能表](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/blob/main/README.zh-CN.md)** · [框架 dev](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/tree/dev) · [板级配置](board.toml) · [内核配置](configs/tb520fu_macos_defconfig) · [依赖锁](unixnu.lock)
 
-## 真机进度
+> 当前组合为框架 `3de9aa3`、设备 `88a410c`。仓内 [BUILD.md](BUILD.md) 记录历史组合 `9e010f6` 和 22 项运行时。当前开发版需要另备 Iris33 固件、支持录音的签名音频 HAL、对应 owner 缓存和含 `Adsp/sensors.pack` 的 23 项 addon。沿用原始 `board.toml`，无需执行旧教程的临时删参步骤。
 
-下表以设备仓 `9e010f6` 和框架 `3de9aa3` 为基线。测试覆盖本机面板、系统版本和所列外设，其他硬件批次需单独核对。
+## 真机状态与代码入口
 
-| 模块 | 已验证 | 限制和复测要点 |
+设备 `6dcfe75` 完成桌面综合验收，此后到 `88a410c` 做了电源、设置持久化和 USB 专项测试。请区分以下实测范围和未完成项。
+
+| 子系统 | 已验证 | 仍需处理 |
 | --- | --- | --- |
-| 引导与存储 | UEFI、arm64e XNU、UFS、APFS、持久化 Data、桌面登录 | 需要已准备好的系统卷和匹配的 Data 环境。引导镜像不包含完整 macOS |
-| 显示和图形 | 2944×1840、双 KTZ8866 亮度滑块、硬件 VSync、Adreno 750 NativeMetal | 终端输入和滚动横纹已修复。**天气**启动或恢复窗口仍可能卡死整机，测试镜像限制其启动 |
-| 输入 | 触摸、主动笔、实体键、磁吸键盘和触控板 | 144 Hz 下主动笔失效，切回 120 Hz 恢复 |
-| 内置音频 | 六功放、CoreAudio HAL、音量和静音 | 保留功放保护与音量限制，未覆盖所有负载 |
-| 电池和调频 | 菜单栏电量、插拔充电状态、四域 EPSS、共享 L3 动态调频、19 路 CPU 温控 | 低功率 USB 供电下仍可能掉电，尚无用户可选功耗模式 |
-| 睡眠和唤醒 | 苹果菜单睡眠、电源键唤醒、计时、触摸和无线恢复 | 当前为浅睡眠。一次断电待机约 931 秒，两种粗估分别为 1.59 W 和 2.45 W，短时采样误差较大 |
-| WCN7850 Wi-Fi | 原生扫描、WPA2 连接、DHCP、无线 SSH、自动重连 | 两个广播 SSID 均已消除“隐藏的网络”误报。真实隐藏热点和 Wi-Fi 7 特性待实测。图标可在“系统设置 → 菜单栏”勾选 |
-| 蓝牙 | 原生搜索、配对、连接，W820NB 空间音频版立体声播放、麦克风、睡眠后自动重连 | mSBC 本机录音回放可辨人声，音质仍需改善，未验证真实通话 |
-| USB 和其他外设 | USB CDC 调试串口 | OTG、DP 外接显示、摄像头、传感器和振动未完成验收 |
+| [存储](package/Tb520fuSourceStorage/) 与 [系统设置](package/BootWatchdogPolicy.c) | UFS/APFS 桌面、Apple 账号登录、App Store 下载、远程登录设置重启保持 | 沿用本机身份和持久化 Data，保留 watchdogd 保护 |
+| [GPU](package/Tb520fuA750/)、[背光](package/Tb520fuBacklight/) 与 [输入](package/Tb520fuPogo/) | NativeMetal、双 KTZ8866、触摸、主动笔、实体键、磁吸键盘和触控板 | 天气启动或窗口恢复可能导致失联。测试镜像限制启动，默认配置未包含此限制 |
+| [Iris33](package/Tb520fuIris/) | H.264 720p、HEVC 720p/1080p/4K 硬编硬解及空闲恢复 | P010、VP9、Safari、长播放 |
+| [音频](package/Tb520fuAudio/) 与 [蓝牙](package/Tb520fuBluetooth/) | 六路扬声器、WCD9395 内置麦克风、蓝牙配对、播放和唤醒重连 | 保留音量限幅。蓝牙麦克风本地回放音质欠佳，双向通话待测 |
+| [Wi-Fi](package/Tb520fuWifi/) | 原生菜单、WPA2、DHCP、冷启自动加入、无线 SSH | 隐藏热点、组密钥轮换、长期稳定性 |
+| [传感器](package/Tb520fuSensors/) | 环境光、加速度、重力、方向。ADSP Fatal 和遥测失效已有检测 | 崩溃根因与恢复、磁吸盖霍尔翻转待查 |
+| [电源](package/Tb520fuPower/) 与 [浅睡](package/LapisStandby.inc) | 八核、四域 EPSS、共享 L3 调频、19 路 CPU 温控、电池显示、电源键唤醒 | **睡后插电可能无法充电**，长待机功耗待测 |
+| [USB-C](package/Tb520fuOtg/) | 电脑和原充不误启 Host，双 C 线键盘能启动 Host | 键盘未枚举，仍无灯且不能输入。USB DAC、DP 尚未验收 |
+| 其他外设 | 摄像头、振动尚未验收 | 三摄需核实供电与主摄二供，勿猜测电压 |
 
-### 第 4 阶段专项验收
+## 两个可复现的问题
 
-下表包含独立开发版的真机结果。**Iris33 仅在本地开发版通过所列测试**，[构建指南](BUILD.md) 锁定的设备版本不含视频编解码改动。未勾选项仍有功能待验收。
+- **先睡后插原充**。无缆进入浅睡，待 PMIC 四个接收槽占满后插原充，手动唤醒读取同一 `entry`。一次出现 `inserts=1`、`rejected=1`、`count=0`，早期原始值已被覆盖。新增 `LapisTraceTypecReject` 后，另一次为 `guarded=1`、`rejected=0`，bit7 比 CC 早约 201 ms。两次路径不同，保留 bit7 保护。醒后约 20 W 无法证明睡中充电。相关测试见 [Type-C](tests/test_typec_sleep.cpp) 和 [电源能力](tests/test_pm_capabilities.cpp)。
+- **双 C 线外接键盘**。同一键盘在 Android 工作。亮屏插入时 UCSI 为 `0x803d5804`，Host 启动一次，`PORTSC1=0x202a0`，USB2/3 端口服务与设备数均为零。对照原充 `0x400b0800`，Host 启动零次。请同时报告端口状态、枚举数量和实际输入结果。见 [角色选择](package/Tb520fuOtg/Tb520fuOtgRole.h)。
 
-| 阶段 | 专项 | 通过 | 范围 |
-| --- | --- | --- | --- |
-| 4 | CPUFreq / 功耗模式（8 核 `2+3+2+1`） | `[ ]` | 已接入四域 EPSS 和共享 L3 动态调频、19 路 CPU 温控，尚无用户可选功耗模式 |
-| 4 | 视频硬解/硬编（Iris33） | `[x]` | 已接入本地验证内嵌 `vpu33_4v.mbn`、`AppleAVD` 与 `VtParavirt`，实机验证 H.264/HEVC 720p/1080p/4K 硬编硬解与自动挂起恢复（Safari 沙盒限制及 10-bit/长播放待另验） |
-| 4 | USB-C / OTG / DP | `[ ]` | 单 DWC3 `0x0A600000` + PS5169 mux + WCD939x USBSS mux |
+## 主机回归测试
 
+以下测试在 Ubuntu 的设备仓根目录运行，无需连接平板。它们覆盖状态机和模拟设置文件，硬件时序、供电与枚举仍需真机验证。
+
+```bash
+set -euo pipefail
+OUT=$(mktemp -d)
+for test in typec_sleep pm_capabilities otg_host; do
+  g++ -std=c++17 -Wall -Wextra -Werror "tests/test_$test.cpp" -o "$OUT/$test"
+  "$OUT/$test"
+done
+gcc -std=c11 -Wall -Wextra -Werror tests/test_launchd_policy.c -o "$OUT/launchd"
+"$OUT/launchd"
+```
+
+提交 PR 请注明两仓提交号、面板和系统版本、测试步骤、预期与实际结果，并对日志脱敏。USB CDC 调试仅限开发分支。
 
 ## 使用与开发边界
 
