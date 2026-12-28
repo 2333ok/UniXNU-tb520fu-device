@@ -54,7 +54,68 @@ struct TypecHistory {
     }
 };
 
+// Independent evidence, never a charger classification. A PC or an accessory
+// supplying power can look identical to a charger in MISC_STATUS.
+struct TypecStableCc {
+    uint64_t candidate, first, stable, late;
+    unsigned absent, streak, orientation, firstRaw, events, guarded, withVbus, rejected;
+    bool armed, guard, continuousVbus, afterFull;
+
+    void interrupt() {
+        absent = streak = 0;
+    }
+
+    void sample(unsigned raw, uint64_t now, uint64_t full, uint64_t clearAfterFull) {
+        if (!(raw & ~0x42u)) {
+            streak = 0;
+            if (absent < 3 && ++absent == 3) {
+                armed = true;
+                guard = false;
+                orientation = 0;
+            }
+            return;
+        }
+        absent = 0;
+        if (!armed) return;
+        // B-098: bit7 can lead CC by one sample. Latch even a transient
+        // warning through confirmation. It cannot qualify as clean VBUS.
+        if (raw & 0x80) guard = true;
+        if (!(raw & ~0xc2u)) {
+            streak = 0;
+            return;
+        }
+        // Only debounced sink CC, ignoring orientation, VBUS and bit7.
+        // Block source/OTG, errors, unknown bits and direction swaps until
+        // another clean detach. Do not re-arm on a live role change.
+        if ((raw & ~0xa2u) != 0x09 || (orientation && orientation != (raw & 3))) {
+            ++rejected;
+            armed = false;
+            streak = 0;
+            return;
+        }
+        if (!streak) {
+            candidate = now;
+            orientation = raw & 3; // attached bit distinguishes both values from unset
+            continuousVbus = true;
+            afterFull = full && clearAfterFull && full < clearAfterFull && clearAfterFull < now;
+        }
+        continuousVbus &= (raw & 0x20) != 0;
+        afterFull &= full != 0;
+        if (++streak != 3) return;
+        armed = false;
+        if (!events++) {
+            first = candidate;
+            stable = now;
+            firstRaw = raw;
+        }
+        if (guard) ++guarded;
+        else if (continuousVbus) ++withVbus;
+        if (afterFull && !late) late = now;
+    }
+};
+
 struct TypecSleep {
+    TypecStableCc cc;
     TypecHistory history;
     uint64_t baseTick, last, full, clearAfterFull, first, stable, late, detached, candidate, maxCost;
     uint64_t lateFirst;
@@ -72,6 +133,7 @@ struct TypecSleep {
         if (stop) return false;
         if (!ponIdle) {
             ++skipped;
+            cc.interrupt();
             divider = streak = absent = 0;
             return false;
         }
@@ -93,6 +155,7 @@ struct TypecSleep {
             full = fourFull;
             absent = 0; // require a fresh stable disconnected interval
         }
+        cc.sample(raw, now, fourFull, clearAfterFull);
         // B-093: while unplugged both direction and role can toggle.
         if ((raw & ~0x42u) == 0) {
             streak = 0;

@@ -76,6 +76,14 @@ static void reportSleepTypec()
              (unsigned long long)s.maxCost);
     keysDevice->setProperty("LapisTraceSleepTypec", text);
 
+    const auto &cc = s.cc;
+    snprintf(text, sizeof text, "entry=%u events=%u guarded=%u withVbus=%u rejected=%u "
+             "first=%llu stable=%llu firstRaw=0x%02x late=%llu",
+             s.entry, cc.events, cc.guarded, cc.withVbus, cc.rejected,
+             (unsigned long long)cc.first, (unsigned long long)cc.stable, cc.firstRaw,
+             (unsigned long long)cc.late);
+    keysDevice->setProperty("LapisTraceTypecStableCC", text);
+
     const auto &h = s.history;
     const auto signal = [&](const char *key, const lapis_power::TypecSignal &v) {
         snprintf(text, sizeof text, "entry=%u hits=%u runs=%u rises=%u falls=%u high=%u "

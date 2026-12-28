@@ -231,6 +231,75 @@ int main() {
     assert(h.exact89.hits == 1 && h.exact89.firstOff && !h.exact89.total);
     restoreKeys();
 
+    // B-098 shaped sequences, not a capture of every sample. VBUS pulses
+    // must not count as additional connections or undo a warning.
+    const auto &cc = s.cc;
+    for (unsigned side = 0; side < 2; ++side) {
+        start(0x40);
+        fullTick = clockTick;
+        poll(0x42,30);
+        if (side) poll(0x80);
+        const unsigned sink = side ? 0xab : 0x29;
+        poll(sink);
+        const auto first = clockTick;
+        poll(sink,20);
+        assert(cc.first == first && cc.stable == clockTick && cc.late == clockTick);
+        assert(cc.firstRaw == sink && cc.guarded == side && cc.withVbus == 1-side);
+        for (unsigned i=0; i<100; ++i) {
+            poll(sink ^ 0x20,40);
+            poll(sink);
+        }
+        assert(cc.events == 1 && !cc.rejected && s.inserts == 1-side && !byPower);
+        restoreKeys();
+    }
+
+    // Exhaust the byte space after a clean detach. CC without VBUS may
+    // describe an accessory. Only two bytes support clean VBUS evidence.
+    for (unsigned raw=0; raw<256; ++raw) {
+        start();
+        poll(0,20);
+        poll(raw,30);
+        const bool sink = raw == 9 || raw == 11 || raw == 0x29 || raw == 0x2b ||
+                          raw == 0x89 || raw == 0x8b || raw == 0xa9 || raw == 0xab;
+        assert(cc.events == unsigned(sink) && !cc.late);
+        assert(cc.guarded == unsigned(sink && raw >= 128));
+        assert(cc.withVbus == unsigned(raw == 0x29 || raw == 0x2b));
+        restoreKeys();
+    }
+    // Source/OTG, undebounced, unknown, VBUS error or VBUS alone followed
+    // by a role change must not synthesize a fresh sink until detached.
+    const unsigned unsafe[] = {0x49,0x4b,0x69,0x6b,1,0x21,0x0d,0x39,0x20};
+    for (auto raw : unsafe) {
+        start();
+        poll(0,20); poll(raw); poll(0x29,40);
+        assert(!cc.events && cc.rejected == 1);
+        poll(2,30); poll(0x29,30);
+        assert(cc.events == 1 && cc.withVbus == 1);
+        restoreKeys();
+    }
+    start(0x2b);
+    poll(0x2b,50);
+    assert(!cc.events);
+    poll(0,30); poll(9,20); poll(0); poll(0x2b,30);
+    assert(!cc.events && cc.rejected == 1);
+    poll(0,30); poll(0x80); poll(0x29,30);
+    assert(cc.events == 1 && cc.guarded == 1 && !cc.withVbus);
+    poll(0,30); poll(0x29); poll(9); poll(0x29);
+    assert(cc.events == 2 && cc.guarded == 1 && !cc.withVbus);
+    restoreKeys();
+
+    start();
+    poll(0,20); poll(0x29,20);
+    pon[2] = 5; poll(0,1); pon[2] = 1;
+    fullTick = clockTick;
+    poll(0x29,20);
+    assert(!cc.events);
+    poll(0x29);
+    assert(cc.events == 1 && !cc.late);
+    poll(0,30); poll(0x89,30);
+    assert(cc.events == 2 && cc.guarded == 1 && cc.late == clockTick);
+    restoreKeys();
+
     const unsigned faults[] = {0,5,9,1};
     for (auto status : faults) {
         typecFault = nullptr; // simulate a new boot
@@ -239,7 +308,7 @@ int main() {
         port[2] = status;
         cost = status == 1 ? 19200 : 70;
         poll(0x29,100);
-        assert(s.stop && !s.inserts && s.samples == 1);
+        assert(!cc.events && s.stop && !s.inserts && s.samples == 1);
         assert(!h.changes && h.exact89.high && !h.exact89.total && !h.exact89.firstOff);
         assert(h.exact89.hits == 1 && !h.vbus.hits);
         assert(!strcmp(s.stop,!status ? "timeout" : status == 5 ? "denied" :
