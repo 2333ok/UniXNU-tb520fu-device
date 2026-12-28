@@ -6,7 +6,7 @@
 #include "../../firmware/overlay/Platforms/Lenovo/tb520fuPkg/Drivers/Tb520fuKeyInputDxe/Tb520fuSpmiKeys.h"
 
 namespace lapis_power {
-// SM8650 Deckard PM8550B proposal, not yet verified on lapis.
+// Linux pm8550b.dtsi: SID 7, port 0x2b00. Read access unverified on lapis.
 constexpr unsigned typecPpid = 0x72b;
 
 struct TypecMap {

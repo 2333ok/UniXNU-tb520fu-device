@@ -8,7 +8,8 @@
 #define TB520FU_SPMI_WRITE32(p, v) (*(p) = (v))
 #define TB520FU_SPMI_BARRIER() __asm__ volatile("dmb osh" ::: "memory")
 #include "Tb520fuKeys.h"
-#include "Tb520fuPower/TypecMap.h"
+#include <pexpert/pexpert.h>
+#include "Tb520fuPower/TypecProbe.h"
 
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -87,6 +88,9 @@ void run()
     }
     keysDevice->setProperty("LapisTypecMap",typec);
     armWake(arbiter,keys.pon);
+    unsigned probeArg = 0, ticks = 0;
+    const bool probeEnabled = PE_parse_boot_argn("lapis-typec-ro", &probeArg, sizeof(probeArg)) && probeArg == 1;
+    lapis_power::TypecProbe probe{};
     unsigned promote=0;
     State state{};
     state.reset();
@@ -111,6 +115,16 @@ void run()
             uint64_t ns = 0;
             absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
             next = state.sample(raw, ns / 1000000);
+        }
+        if (probeEnabled && !probe.stopped && ++ticks == 64) {
+            ticks = 0;
+            probe.sample(arbiter, m);
+            char report[160];
+            snprintf(report, sizeof report, "n=%u apid=%d result=%s status=0x%x raw=0x%02x level=%s stopped=%u",
+                     probe.samples, m.localApid, probe.result, probe.status, probe.raw, probe.level(),
+                     (unsigned)probe.stopped);
+            keysDevice->setProperty("LapisTypecProbe", report);
+            if (probe.samples == 1 || probe.stopped) IOLog("LapisTypecProbe %s\n", report);
         }
         if (!memcmp(&next, &sent, sizeof(next))) continue;
         if (KeysHid::submit(reinterpret_cast<const uint8_t *>(&next), sizeof(next)) == kIOReturnSuccess) {
