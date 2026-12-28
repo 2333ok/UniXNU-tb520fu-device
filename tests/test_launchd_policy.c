@@ -30,7 +30,7 @@ struct unlink_args { user_addr_t path; };
 #define TEMP ".tb520fu-disabled.seed"
 #define DIR_PATH "/private/var/db/com.apple.xpc.launchd"
 static const char *jobs;
-static int notifications, calls, writes;
+static int notifications, calls, writes, directory_missing;
 static enum { NORMAL, SHORT_WRITE, SYNC_FAIL, BAD_SIZE, RACE, RENAME_FAIL } fault;
 // Binary plist with com.openssh.sshd disabled and other enabled.
 static const unsigned char binary[] = {
@@ -71,6 +71,7 @@ static const char *local_path(user_addr_t path)
 static int host_open(struct open_args *a, int32_t *r)
 {
     const char *name = local_path(a->path);
+    if (directory_missing) return ENOENT;
     assert((a->flags & O_NOFOLLOW) && !(a->flags & O_TRUNC));
     if (!strcmp(name, DB)) {
         assert(!(a->flags & (O_CREAT | O_WRONLY | O_RDWR)));
@@ -119,7 +120,14 @@ static void PE_parse_boot_arg_str(const char *key, char *out, size_t size)
 #define copyin(s,d,n) (memcpy(d,(void *)(s),n),0)
 #define open(p,a,r) host_open(a,r)
 #define sys_close(p,a,r) ((void)(p), close((a)->fd) ? errno : 0)
-#define mkdir(p,a,r) (assert(!strcmp((char *)(a)->path, DIR_PATH)), EEXIST)
+static int host_mkdir(struct mkdir_args *a)
+{
+    assert(!strcmp((char *)a->path, DIR_PATH) && a->mode == 0755);
+    if (!directory_missing) return EEXIST;
+    directory_missing = 0;
+    return 0;
+}
+#define mkdir(p,a,r) host_mkdir(a)
 #define write(p,a,r) host_write(a,r)
 #define fchown(p,a,r) (assert(!(a)->uid && !(a)->gid),0)
 #define fchmod(p,a,r) (fchmod((a)->fd,(a)->mode) ? errno : 0)
@@ -147,6 +155,34 @@ int main(void)
     assert(mkdtemp(dir) && chdir(dir) == 0);
     boot("", 0); assert(!calls);
     boot(",,,", 0); assert(!calls);
+
+    // With a fresh Data volume, default boots must not create a launchd
+    // override. An explicit seed may initialize a missing directory once.
+    directory_missing = 1;
+    boot("", 0);
+    assert(directory_missing && !calls && !writes && access(DB, F_OK) && access(MARK, F_OK));
+    boot("extra", 0);
+    assert(!directory_missing && writes);
+    char seed[1024];
+    int len = snprintf(seed, sizeof(seed), "%s<key>extra</key><true/>%s", policy_head, policy_tail);
+    assert(len > 0 && (size_t)len < sizeof(seed));
+    check(DB, seed, len);
+    check(MARK, "", 0);
+    assert(!unlink(DB));
+
+    // Model launchd saving Remote Login on, then off in a binary plist.
+    // Neither the default hook nor explicit job seeding may undo that choice.
+    put(DB, xml, sizeof(xml)-1);
+    boot("", 0); assert(!calls && !writes);
+    check(DB, xml, sizeof(xml)-1);
+    assert(!unlink(DB));
+    put(DB, binary, sizeof(binary));
+    boot("", 0); assert(!calls && !writes);
+    check(DB, binary, sizeof(binary));
+    boot("extra", 0); assert(!writes);
+    check(DB, binary, sizeof(binary));
+    check(MARK, "", 0);
+    assert(access(TEMP, F_OK) && !unlink(DB) && !unlink(MARK));
     boot("ok,bad&job", EINVAL); assert(!calls);
     char labels[256];
     memset(labels, 'a', 255);
