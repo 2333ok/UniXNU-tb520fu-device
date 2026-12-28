@@ -158,9 +158,12 @@ IOReturn eth_disable(void *self, void *)
     return kIOReturnSuccess;
 }
 
+extern "C" void tb520fu_wifi_output(void *);
+static void *wifiController;
 uint32_t eth_outputPacket(void *self, void *mbuf, void *)
 {
     if (mbuf) {
+        tb520fu_wifi_output(mbuf);
         typedef void (*FreePktFn)(void *, void *, uint32_t);
         familySlot<FreePktFn>(kSlotFreePacket)(self, mbuf, 0);
     }
@@ -193,12 +196,14 @@ bool eth_start(void *self, IOService *provider)
         return false;
     }
     obj->iface = iface;
+    __atomic_store_n(&wifiController,self,__ATOMIC_RELEASE);
     printf("TB520FU Ethernet: en0 attached (%p)\n", (void *)iface);
     return true;
 }
 
 void eth_stop(void *self, IOService *provider)
 {
+    __atomic_store_n(&wifiController,nullptr,__ATOMIC_RELEASE);
     Tb520fuEthObj *obj = reinterpret_cast<Tb520fuEthObj *>(self);
     if (obj->iface) {
         typedef void (*DetachIfFn)(void *, IOService *, bool);
@@ -339,14 +344,37 @@ void ethernetWorker(void *, wait_result_t)
 
 }  // namespace
 
+extern "C" void tb520fu_wifi_net_start();
+extern "C" void lapis_air_link(bool);
+static bool nativeWifi;
+
 extern "C" void tb520fu_ethernet_probe(void)
 {
     uint32_t enabled = 1;
     if (PE_parse_boot_argn("en0", &enabled, sizeof(enabled)) && enabled == 0) {
         return;
     }
+    uint32_t mode=0;
+    if (PE_parse_boot_argn("wifi",&mode,sizeof mode) && mode==6) {
+        nativeWifi=true;
+        return tb520fu_wifi_net_start();
+    }
     thread_t thread = nullptr;
     if (kernel_thread_start(ethernetWorker, nullptr, &thread) == KERN_SUCCESS) {
         thread_deallocate(thread);
     }
+}
+
+extern "C" void tb520fu_wifi_mac(uint8_t *mac)
+{
+    deriveBoardMac(mac);
+}
+
+extern "C" void tb520fu_wifi_link(int up)
+{
+    if (nativeWifi) return lapis_air_link(up!=0);
+    auto self=__atomic_load_n(&wifiController,__ATOMIC_ACQUIRE);
+    if (!self) return;
+    if (up) eth_enable(self,nullptr);
+    else eth_disable(self,nullptr);
 }

@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#include "Tb520fuHid/Hid.h"
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <IOKit/IODeviceMemory.h>
+
+#define TB520FU_SPMI_READ32(p) (*(p))
+#define TB520FU_SPMI_WRITE32(p, v) (*(p) = (v))
+#define TB520FU_SPMI_BARRIER() __asm__ volatile("dmb osh" ::: "memory")
+#include "Tb520fuKeys.h"
+
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include "ArmCpuSleep.h"
+#include "LapisStandby.h"
+extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *);
+extern "C" volatile struct armcpu_sleep_stats armcpu_sleep_stats;
+extern "C" unsigned lapis_wake_ready;
+extern "C" void lapis_cpu_standby(bool);
+extern "C" void lapis_wifi_standby(bool);
+extern "C" void lapis_backlight_standby(bool);
+namespace {
+IOService *keysDevice;
+using namespace tb520fu_keys;
+
+struct KeysProfile {
+    static constexpr auto name = "Tb520fuKeys";
+    static constexpr unsigned productID = 2;
+    static constexpr unsigned reportBytes = sizeof(Report);
+    static const uint8_t *descriptor() { return tb520fu_keys::descriptor; }
+    static unsigned descriptorBytes() { return sizeof(tb520fu_keys::descriptor); }
+    static void configure(IOService *device)
+    {
+        keysDevice=device;
+        device->setProperty("Product", "TB520FU Physical Keys");
+        device->setProperty("Transport", "SPMI");
+        device->setProperty("PrimaryUsagePage", 1, 32);
+        device->setProperty("PrimaryUsage", 6, 32);
+    }
+};
+using KeysHid = Tb520fuHid<KeysProfile>;
+
+struct Window {
+    IOMemoryMap *mapping = nullptr;
+    ~Window() { if (mapping) mapping->release(); }
+
+    volatile uint32_t *map(IOPhysicalAddress base, IOByteCount length)
+    {
+        IODeviceMemory *mem = IODeviceMemory::withRange(base, length);
+        if (!mem) return nullptr;
+        mapping = mem->map(kIOMapAnywhere | kIOMapInhibitCache);
+        mem->release();
+        return mapping ? (volatile uint32_t *)mapping->getVirtualAddress() : nullptr;
+    }
+};
+
+#include "LapisStandby.inc"
+
+void run()
+{
+    // live.dts qcom,spmi@c42d000, bus 0 EE 0. Only map the observer slice for EE 0.
+    Window core, observer, config;
+    sk_arbiter arbiter{
+        core.map(0x0c400000, 0x3000),
+        observer.map(0x0c440000, SK_OBS_EE_STRIDE),
+        config.map(0x0c42d000, 0x4000), 0
+    };
+    sk_keys keys{};
+    if (sk_open(&arbiter, &keys) || keys.gpio < 0) {
+        IOLog("TB520FU keys: SPMI observer unavailable\n");
+        return;
+    }
+    IOLog("TB520FU keys: PON apid=%d PM8550-GPIO6 apid=%d\n", keys.pon, keys.gpio);
+    if (!KeysHid::start()) {
+        IOLog("TB520FU keys: HID initialization failed\n");
+        return;
+    }
+    armWake(arbiter,keys.pon);
+    unsigned promote=0;
+    State state{};
+    state.reset();
+    Report sent{};
+    for (;;) {
+        IOSleep(15);
+        if (__atomic_exchange_n(&resumed,0,__ATOMIC_ACQ_REL)) {
+            state.reset();
+            if (__atomic_load_n(&byPower,__ATOMIC_ACQUIRE)) promote=15;
+        }
+        if (promote) {
+            if (promote==15 || promote==1)
+                if (auto *root=IOService::getPMRootDomain())
+                    root->requestUserActive(keysDevice,"PowerButton");
+            --promote;
+        }
+        uint8_t raw = 0;
+        Report next{};
+        if (sk_sample(&arbiter, &keys, &raw)) {
+            state.reset();
+        } else {
+            uint64_t ns = 0;
+            absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+            next = state.sample(raw, ns / 1000000);
+        }
+        if (!memcmp(&next, &sent, sizeof(next))) continue;
+        if (KeysHid::submit(reinterpret_cast<const uint8_t *>(&next), sizeof(next)) == kIOReturnSuccess) {
+            sent = next;
+            state.accepted();
+        }
+    }
+}
+
+void worker(void *, wait_result_t)
+{
+    run();
+    thread_terminate(current_thread());
+}
+} // namespace
+
+extern "C" void tb520fu_keys_start(void)
+{
+    thread_t thread;
+    if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS)
+        thread_deallocate(thread);
+    else
+        IOLog("TB520FU keys: thread creation failed\n");
+}

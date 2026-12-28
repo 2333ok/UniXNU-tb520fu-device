@@ -152,6 +152,7 @@ def generate_abi_header(path, abi):
 // Generated from {FIXTURE} by scripts/build-tb520fu-gop-display.py. Do not edit.
 #pragma once
 #include <IOKit/IOService.h>
+#include "LapisScanout.h"
 #include <IOKit/IOUserClient.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSDictionary.h>
@@ -185,6 +186,8 @@ extern "C" IOReturn native_legacy_parent_set_power_state(void *,unsigned long,IO
 extern "C" IOReturn native_legacy_parent_new_user_client(void *,task_t,void *,UInt32,IOUserClient **);
 extern "C" bool native_legacy_parent_refresh_attributes(void *,uint64_t *,bool);
 extern "C" void native_legacy_parent_complete_current_swap(void *);
+extern "C" void lapis_backlight_register(IOService *);
+extern "C" void lapis_backlight_submit(uint64_t);
 extern "C" void native_legacy_parent_display_dimensions(void *,uint32_t *,uint32_t *);
 extern "C" int native_legacy_parent_apply_state_request(void *,OriginalLegacyStateRequest *,bool);
 extern "C" void native_legacy_parent_create_default_surface(void *);
@@ -345,19 +348,140 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         raise SystemExit('NativeLegacyDisplay.cpp leaf anchor changed')
     forwarders = '''    void getDisplayDimensions(uint32_t *width,uint32_t *height) override { native_legacy_parent_display_dimensions(this,width,height); }
     void completeCurrentSwap() override { native_legacy_parent_complete_current_swap(this); }
-    int applyStateRequest(OriginalLegacyStateRequest *request,bool powered) override { return native_legacy_parent_apply_state_request(this,request,powered); }
+    int applyStateRequest(OriginalLegacyStateRequest *request,bool powered) override {
+        int rc = native_legacy_parent_apply_state_request(this,request,powered);
+        if (request) native_legacy_state_observed(request->skipRequested, request->requested, request->skipPowered, request->powered, rc);
+        return rc;
+    }
     void create_default_fb_surface() override { native_legacy_parent_create_default_surface(this); }
-    IOReturn swap_submit(IOMFBSwapRec *record,IOUserClient *client,uint32_t *result) override { return native_legacy_parent_swap_submit(this,record,client,result); }
+    IOReturn swap_submit(IOMFBSwapRec *record,IOUserClient *client,uint32_t *result) override {
+        uint64_t nits=0;
+        if(primary && record) {
+            auto bytes=reinterpret_cast<const uint8_t *>(record);
+            if(bytes[kSwapBrightnessFlag]&1)memcpy(&nits,bytes+kSwapBrightnessNits,sizeof(nits));
+        }
+        uint32_t reqState=0, pwrState=0;
+        memcpy(&reqState, reinterpret_cast<const unsigned char *>(this)+0x21cc, 4);
+        memcpy(&pwrState, reinterpret_cast<const unsigned char *>(this)+0x21d0, 4);
+        IOReturn st = native_legacy_parent_swap_submit(this,record,client,result);
+        if(st==kIOReturnSuccess && nits)lapis_backlight_submit(nits);
+        native_legacy_swap_submit_observed(st, reqState, pwrState);
+        return st;
+    }
     IOReturn getDigitalModeBlock(task_t,uint32_t block,uint32_t offset,const uint64_t *,uint32_t parameterCount,uint8_t *output,size_t length) const override {
-        if(block!=65)return kIOReturnUnsupported;
+        if(block!=65){native_legacy_mode_observed(7,block,offset,kIOReturnUnsupported);return kIOReturnUnsupported;}
         uint32_t mode[11]={0,kDisplayColorID,kDisplayTimingID};
-        if(offset!=0 || parameterCount!=0 || !output || length!=sizeof(mode))return kIOReturnBadArgument;
-        if(!primary || !bootMapping)return kIOReturnNotReady;
+        if(offset!=0 || parameterCount!=0 || !output || length!=sizeof(mode)){native_legacy_mode_observed(7,block,(uint32_t)length,kIOReturnBadArgument);return kIOReturnBadArgument;}
+        if(!primary || !bootMapping){native_legacy_mode_observed(7,block,0,kIOReturnNotReady);return kIOReturnNotReady;}
         memcpy(output,mode,sizeof(mode));
+        native_legacy_mode_observed(7,kDisplayColorID,kDisplayTimingID,kIOReturnSuccess);
         return kIOReturnSuccess;
     }
 '''
     source = source.replace(leaf_anchor, forwarders + leaf_anchor, 1)
+
+    # UniXNU-tb710fu@4c507c1 publishes internal display ranges before matching.
+    register = '        IOService::registerService(options);native_legacy_registration_observed(this);'
+    if source.count(register) != 1:
+        raise SystemExit('NativeLegacyDisplay brightness registration anchor changed')
+    source = source.replace(register, '        if(primary)lapis_backlight_register(this);\n' + register)
+
+    # Declare one-shot mode observation hook and instrument the macOS IOMFB mode calls +
+    # publish sRGB default, PreferredTimingElements, initial setDigitalOutMode(100,1000),
+    # and explicit uncompressed BGRA flags (from UniXNU-tb710fu 6d44d90 / pl52).
+    mode_patches = (
+        (
+            'extern "C" void native_legacy_frame_colors_observed(const uint32_t *colors,const uint64_t *counts,uint64_t other);\n',
+            'extern "C" void native_legacy_frame_colors_observed(const uint32_t *colors,const uint64_t *counts,uint64_t other);\n'
+            'extern "C" void native_legacy_mode_observed(unsigned,uint32_t,uint32_t,IOReturn);\n'
+            'extern "C" void native_legacy_swap_submit_observed(IOReturn,uint32_t,uint32_t);\n'
+            'extern "C" void native_legacy_state_observed(uint32_t,uint32_t,uint32_t,uint32_t,int);\n',
+        ),
+        # Initialize BOTH requested (+0x21cc) and powered (+0x21d0) to 1 because the panel
+        # is already active from UEFI GOP; without +0x21cc==1, IOMobileFramebufferLegacy::swap_submit
+        # silently returns kIOReturnSuccess without invoking validateSwap() or kickSwapQueue().
+        (
+            '        OriginalLegacyStateRequest request={1,0,0,1,1,{}};\n',
+            '        OriginalLegacyStateRequest request={0,1,0,1,1,{}};\n',
+        ),
+        # Keep both the IRQ tick and the fallback alive before the first client
+        # registers (TB710FU). The timer also recovers a missing hardware edge.
+        ('    bool vsyncWanted() const {\n',
+         '    bool vsyncWanted() const {\n'
+         '        if(primary && vsyncTimer)return true;\n'),
+        ('kBootIova=0xb8000000U,kBootStride=0x2fa0;',
+         'kBootIova=lapis_scan::base,kBootStride=lapis_scan::stride;'),
+        ('        if(!mdpMap || !addedLatch) {',
+         '        if(!mdpMap || !addedLatch || !lapis_scan::ready(\n'
+         '              reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress()))) {'),
+        # A failed ShengUfs takeover (0xdead000n) also has bit 31 set.
+        ('        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary) {',
+         '        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || native_ufs_dpu_state!=0x80000003U || !primary) {'),
+        (
+            '        unsigned hz=native_legacy_refresh_hz();\n'
+            '        if(hz<=60 || hz>240)return true;\n',
+            '        unsigned hz=native_legacy_refresh_hz();\n'
+            '        if(hz<60 || hz>240)return true;\n',
+        ),
+        (
+            '!attributes->setObject("DefaultColorSpaceIsSRGB",kOSBooleanFalse) ||',
+            '!attributes->setObject("DefaultColorSpaceIsSRGB",kOSBooleanTrue) ||',
+        ),
+        (
+            'edid[24]=0x02;',
+            'edid[24]=0x06;',
+        ),
+        (
+            '!putNumber(source,"IOMFBMaxCompressedSizeInBytes",0))break;',
+            '!putNumber(source,"IOMFBMaxCompressedSizeInBytes",0) ||\n'
+            '               !putNumber(source,"IOMFBCompressionSupport",0) ||\n'
+            '               !putNumber(source,"IOMFBAsyncRGBCompressionSupport",0))break;',
+        ),
+        (
+            'setProperty("TimingElements",timings) && setProperty("IOMFBMaxSrcPixels",source)',
+            'setProperty("TimingElements",timings) && setProperty("PreferredTimingElements",timings) && '
+            'setDigitalOutMode(kDisplayColorID,kDisplayTimingID)==kIOReturnSuccess && setProperty("IOMFBMaxSrcPixels",source)',
+        ),
+        (
+            '    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {\n'
+            '        if(colorID!=kDisplayColorID || timingID!=kDisplayTimingID)return kIOReturnBadArgument;\n'
+            '        uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
+            '        setProperty("DisplayWidth",width,32);setProperty("DisplayHeight",height,32);setProperty("DPTimingModeId",timingID,32);\n'
+            '        return kIOReturnSuccess;\n'
+            '    }\n',
+            '    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {\n'
+            '        if(colorID!=kDisplayColorID || timingID!=kDisplayTimingID){native_legacy_mode_observed(1,colorID,timingID,kIOReturnBadArgument);return kIOReturnBadArgument;}\n'
+            '        uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
+            '        setProperty("DisplayWidth",width,32);setProperty("DisplayHeight",height,32);setProperty("DPTimingModeId",timingID,32);\n'
+            '        native_legacy_mode_observed(1,colorID,timingID,kIOReturnSuccess);\n'
+            '        return kIOReturnSuccess;\n'
+            '    }\n',
+        ),
+        (
+            '    IOReturn setDisplayDevice(uint32_t) override {return kIOReturnSuccess;}\n',
+            '    IOReturn setDisplayDevice(uint32_t dev) override {native_legacy_mode_observed(2,dev,0,kIOReturnSuccess);return kIOReturnSuccess;}\n',
+        ),
+        (
+            '    IOReturn setGammaTable(void *) override {return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;}\n',
+            '    IOReturn setGammaTable(void *) override {IOReturn r=legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;native_legacy_mode_observed(3,0,0,r);return r;}\n',
+        ),
+        (
+            '    IOReturn setColorRemapMode(uint32_t mode) override {colorRemapMode=mode;return kIOReturnSuccess;}\n',
+            '    IOReturn setColorRemapMode(uint32_t mode) override {colorRemapMode=mode;native_legacy_mode_observed(4,mode,0,kIOReturnSuccess);return kIOReturnSuccess;}\n',
+        ),
+        (
+            '    IOReturn getColorRemapMode(uint32_t *mode) override {if(!mode)return kIOReturnBadArgument;*mode=colorRemapMode;return kIOReturnSuccess;}\n',
+            '    IOReturn getColorRemapMode(uint32_t *mode) override {if(!mode){native_legacy_mode_observed(5,0,0,kIOReturnBadArgument);return kIOReturnBadArgument;}*mode=colorRemapMode;native_legacy_mode_observed(5,*mode,0,kIOReturnSuccess);return kIOReturnSuccess;}\n',
+        ),
+        (
+            '    IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t) override {return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;}\n',
+            '    IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t) override {IOReturn r=legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;native_legacy_mode_observed(6,0,0,r);return r;}\n',
+        ),
+    )
+    for before, after in mode_patches:
+        if source.count(before) != 1:
+            raise SystemExit('NativeLegacyDisplay.cpp mode/attr anchor changed: ' + before.split('\n')[0])
+        source = source.replace(before, after, 1)
 
     # IOMobileFramebufferLegacy::start() on macOS does not call startHardware(); invoke it once
     # after parent start so bootMapping/primary are initialized before the PM gate.
@@ -381,6 +505,193 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         'IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapWriteCombineCache);',
         1,
     )
+
+    # macOS 27.3 (26C5035r) defines IODisplay as an abstract class (alloc() returns nullptr);
+    # fall back to concrete subclass IODisplayConnect (from UniXNU-tb710fu pl52) so CoreDisplay
+    # and WindowServer discover the attached internal display and submit swaps to IOMobileFramebuffer.
+    iodisplay_before = (
+        '        OSObject *object=(loaded==kOSReturnSuccess || loaded==kOSKextReturnStartStopError)?OSMetaClass::allocClassWithName("IODisplay"):nullptr;\n'
+        '        IOService *display=OSDynamicCast(IOService,object);\n'
+        '        OSData *edid=OSDynamicCast(OSData,self->getProperty("NativeDisplayEDID"));\n'
+        '        bool attached=false;\n'
+        '        if(display && edid && display->init()) {\n'
+    )
+    iodisplay_after = (
+        '        OSObject *object=(loaded==kOSReturnSuccess || loaded==kOSKextReturnStartStopError)?OSMetaClass::allocClassWithName("IODisplay"):nullptr;\n'
+        '        if(!object && (loaded==kOSReturnSuccess || loaded==kOSKextReturnStartStopError))object=OSMetaClass::allocClassWithName("IODisplayConnect");\n'
+        '        IOService *display=OSDynamicCast(IOService,object);\n'
+        '        OSData *edid=OSDynamicCast(OSData,self->getProperty("NativeDisplayEDID"));\n'
+        '        bool attached=false;\n'
+        '        if(display && edid && display->init()) {\n'
+    )
+    if source.count(iodisplay_before) != 1:
+        raise SystemExit('NativeLegacyDisplay.cpp IODisplay attach anchor changed')
+    source = source.replace(iodisplay_before, iodisplay_after, 1)
+
+    # CPU-scanout GPU fence wait + 4-slot LRU IOMemoryMap view cache (from UniXNU-tb710fu):
+    # WindowServer submits swaps before Adreno 750 finishes rendering; create fenceTimer
+    # unconditionally and wait on gpuWrote(request) before CPU copy so frames are complete,
+    # and reuse up to 4 read-only mappings to avoid per-frame TLB shootdowns.
+    perf_patches = (
+        (
+            '    IOTimerEventSource *fenceTimer=nullptr;\n',
+            '    IOTimerEventSource *fenceTimer=nullptr;\n'
+            '    struct TbSourceView {IOMemoryDescriptor *memory;IOMemoryMap *view;uint64_t used;};\n'
+            '    static constexpr unsigned kTbSources=4;\n'
+            '    TbSourceView tbSources[kTbSources]={};\n'
+            '    uint64_t tbSourceClock=0;\n'
+            '    static bool tbGopFenceWaitEnabled() {\n'
+            '        static int cached=-1;\n'
+            '        if(cached<0) {\n'
+            '            unsigned gpuMetal=0,wait=1;\n'
+            '            PE_parse_boot_argn("gpu-metal",&gpuMetal,sizeof(gpuMetal));\n'
+            '            PE_parse_boot_argn("tb520fu-gop-fence-wait",&wait,sizeof(wait));\n'
+            '            cached=(gpuMetal!=0 && wait!=0)?1:0;\n'
+            '        }\n'
+            '        return cached!=0;\n'
+            '    }\n'
+            '    void tbClearSources() {\n'
+            '        for(unsigned i=0;i<kTbSources;++i) {\n'
+            '            OSSafeReleaseNULL(tbSources[i].view);\n'
+            '            OSSafeReleaseNULL(tbSources[i].memory);\n'
+            '            tbSources[i].used=0;\n'
+            '        }\n'
+            '    }\n'
+            '    IOMemoryMap *tbMapSource(IOMemoryDescriptor *memory) {\n'
+            '        if(!memory)return nullptr;\n'
+            '        ++tbSourceClock;\n'
+            '        for(unsigned i=0;i<kTbSources;++i) {\n'
+            '            if(tbSources[i].memory==memory && tbSources[i].view) {\n'
+            '                tbSources[i].used=tbSourceClock;\n'
+            '                return tbSources[i].view;\n'
+            '            }\n'
+            '        }\n'
+            '        unsigned pick=0;\n'
+            '        for(unsigned i=0;i<kTbSources;++i) {\n'
+            '            if(!tbSources[i].view){pick=i;break;}\n'
+            '            if(tbSources[i].used<tbSources[pick].used)pick=i;\n'
+            '        }\n'
+            '        IOMemoryMap *view=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);\n'
+            '        if(!view || !view->getVirtualAddress()){OSSafeReleaseNULL(view);return nullptr;}\n'
+            '        OSSafeReleaseNULL(tbSources[pick].view);\n'
+            '        OSSafeReleaseNULL(tbSources[pick].memory);\n'
+            '        memory->retain();\n'
+            '        tbSources[pick]={memory,view,tbSourceClock};\n'
+            '        return view;\n'
+            '    }\n',
+        ),
+        (
+            '    void free() override {\n'
+            '        stopVsync();\n',
+            '    void free() override {\n'
+            '        stopVsync();tbClearSources();\n',
+        ),
+        (
+            '    void stop(IOService *provider) override {\n'
+            '        stopVsync();\n',
+            '    void stop(IOService *provider) override {\n'
+            '        stopVsync();tbClearSources();\n',
+        ),
+        (
+            '        startVsync();startDirect();return true;\n',
+            '        startVsync();startDirect();\n'
+            '        if(!fenceTimer) {\n'
+            '            IOWorkLoop *loop=getWorkLoop();\n'
+            '            IOTimerEventSource *timer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;\n'
+            '            if(timer && loop->addEventSource(timer)==kIOReturnSuccess)fenceTimer=timer;\n'
+            '            else OSSafeReleaseNULL(timer);\n'
+            '        }\n'
+            '        return true;\n',
+        ),
+        (
+            '        IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);\n'
+            '        if(!source || !source->getVirtualAddress() || source->getLength()<allocation) {\n'
+            '            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;\n'
+            '        }\n',
+            '        if(fenceTimer && tbGopFenceWaitEnabled() && !gpuWrote(request)){transferred=true;return;}\n'
+            '        IOMemoryMap *source=tbMapSource(memory);\n'
+            '        if(!source || !source->getVirtualAddress() || source->getLength()<allocation) {\n'
+            '            native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;\n'
+            '        }\n',
+        ),
+        (
+            '        if(!nativeFull) {\n'
+            '            if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n',
+            '        if(!nativeFull) {\n'
+            '            if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n',
+        ),
+        (
+            '        if(half) {\n'
+            '            if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n',
+            '        if(half) {\n'
+            '            if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n',
+        ),
+        (
+            '            if(!blitted) {\n'
+            '                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
+            '            }\n',
+            '            if(!blitted) {\n'
+            '                native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
+            '            }\n',
+        ),
+        (
+            '            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(half?9:8);obsPath(half?5:4);\n',
+            '            shadowValid=false;transferred=true;countFormat(half?9:8);obsPath(half?5:4);\n',
+        ),
+        (
+            '            if(!convertHalfRows(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,\n'
+            '                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,width,height)) {\n'
+            '                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
+            '            }\n',
+            '            if(!convertHalfRows(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,\n'
+            '                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,width,height)) {\n'
+            '                native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
+            '            }\n',
+        ),
+        (
+            '            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(9);\n',
+            '            shadowValid=false;transferred=true;countFormat(9);\n',
+        ),
+        (
+            '        if(!native_legacy_copy_layout(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+            '            bootMapping->getLength(),video.v_rowBytes,reinterpret_cast<const void *>(source->getVirtualAddress()),\n'
+            '            source->getLength(),sourceStride,width,height)) {\n'
+            '            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
+            '        }\n'
+            '        if(!native_legacy_prepare_scanout()) {\n'
+            '            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n'
+            '        }\n',
+            '        if(!native_legacy_copy_layout(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+            '            bootMapping->getLength(),video.v_rowBytes,reinterpret_cast<const void *>(source->getVirtualAddress()),\n'
+            '            source->getLength(),sourceStride,width,height)) {\n'
+            '            native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
+            '        }\n'
+            '        if(!native_legacy_prepare_scanout()) {\n'
+            '            native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n'
+            '        }\n',
+        ),
+        (
+            '                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
+            '            }\n'
+            '            stored=length;\n',
+            '                native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
+            '            }\n'
+            '            stored=length;\n',
+        ),
+        (
+            '        OSSafeReleaseNULL(source);transferred=true;countFormat(8);obsPath(4);\n',
+            '        transferred=true;countFormat(8);obsPath(4);\n',
+        ),
+    )
+    for before, after in perf_patches:
+        if source.count(before) != 1:
+            raise SystemExit('NativeLegacyDisplay.cpp perf anchor changed: ' + before.split('\n')[0])
+        source = source.replace(before, after, 1)
+    # Publish only the mode that survived the physical counter check.
+    read = 'unsigned hz=120;PE_parse_boot_argn("vsync",&hz,sizeof(hz));'
+    if source.count(read) != 3:
+        raise SystemExit('GOP refresh hooks changed')
+    source = 'extern "C" unsigned lapis_refresh_hz();\n' + source.replace(read, 'unsigned hz=lapis_refresh_hz();')
     return source
 
 
@@ -494,6 +805,9 @@ def main():
     for src, rec, extra in (
         (traits_h.with_suffix('.c'), c_rec, []),
         (device / 'package/GopDisplayStart.cpp', cpp_rec, ['-include', str(osx)]),
+        (device / 'package/Tb520fuBacklight/Backlight.cpp', cpp_rec, ['-include', str(osx)]),
+        (device / 'package/LapisRefresh.cpp', cpp_rec, ['-include', str(osx)]),
+        (device / 'package/LapisVblank.cpp', cpp_rec, ['-include', str(osx)]),
         (device / 'package/GopDisplaySupport.cpp', cpp_rec, ['-include', str(osx)]),
     ):
         obj = out_dir / (src.stem + '.o')

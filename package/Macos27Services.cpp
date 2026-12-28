@@ -7,6 +7,7 @@
 // - Virtual en0 (IOTimeSyncFamily / clocksyncd for WindowServer)
 // - GopFramebuffer display handoff (tb520fu-gop=1)
 // Adapted cleanly from UniXNU-tb710fu/package/Macos27Services.cpp.
+#include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IONVRAM.h>
@@ -19,6 +20,10 @@
 #include <mach/kmod.h>
 #include <pexpert/device_tree.h>
 #include <pexpert/pexpert.h>
+#include "Tb520fuIdentity.h"
+#include "Tb520fuKeyStoreExt.h"
+
+extern "C" void tb520fu_fairplay_diag_register(void);
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void tb520fu_aks_meta_init(void) __asm__("__GLOBAL__sub_I_NativeKeyStoreEvents.cpp");
@@ -26,6 +31,22 @@ extern "C" void tb520fu_aes_meta_init(void) __asm__("__GLOBAL__sub_I_NativeAES.c
 extern "C" IOService *native_keyevents_allocate(void);
 extern "C" IOService *native_aes_allocate(void);
 extern "C" void tb520fu_ethernet_probe(void);
+extern "C" void tb520fu_touch_start(void);
+extern "C" void lapis_cpu_start(void);
+extern "C" void tb520fu_keys_start(void);
+extern "C" void tb520fu_audio_meta_init(void) __asm__("__GLOBAL__sub_I_Tb520fuAudioService.cpp");
+extern "C" void tb520fu_audio_start(void);
+extern "C" void tb520fu_battery_meta_init(void) __asm__("__GLOBAL__sub_I_Tb520fuBattery.cpp");
+extern "C" void tb520fu_battery_start(void);
+extern "C" void tb710fu_adsp_probe(void);
+extern "C" void lapis_adsp_run(void);
+extern "C" void tb520fu_pogo_start(void);
+extern "C" void tb520fu_wifi_start(void);
+extern "C" void tb520fu_bluetooth_probe(void);
+extern "C" void tb520fu_iris33_start(void) __attribute__((weak_import));
+extern "C" void tb520fu_sensors_start(void) __attribute__((weak_import));
+extern "C" void tb520fu_otg_meta_init(void) __asm__("__GLOBAL__sub_I_Tb520fuOtg.cpp") __attribute__((weak_import));
+extern "C" void tb520fu_otg_start(void) __attribute__((weak_import));
 extern "C" void tb710fu_a750_prepare_firmware(void);
 extern "C" void native_tb520fu_gop_display_start(void);
 extern "C" volatile uint32_t native_aes_kat_status;
@@ -54,6 +75,7 @@ public:
             const size_t n = initialLen < bankSize ? initialLen : bankSize;
             memcpy(fBuf, initialData, n);
         }
+        (void)tb520fu_identity_seed_chrp(fBuf, bankSize);
         fSize = bankSize;
         return true;
     }
@@ -153,6 +175,7 @@ void installRamNvram(IOService *resources)
         }
         if (ctrl) ctrl->release();
         if (chosen) chosen->release();
+        tb520fu_identity_seed_nvram_object(nvram);
     }
 
     if (nvramSvc) nvramSvc->release();
@@ -187,6 +210,94 @@ void installBoardHaltRestart()
     }
     PE_halt_restart = boardHaltRestart;
 }
+
+/* Lift SM8650 4-domain CPU EPSS (0x17d91000..0x17d94000) + L3 (0x17d90000) out of
+ * the 480/499 MHz boot floor so all 8 cores (2+3+2+1) boot at full non-turbo OPP.
+ * Hardware addresses verified against HA2437CC live.dts & upstream Tb710fuCpuFreq.cpp. */
+void liftSm8650EpssBootFloor()
+{
+    unsigned enabled = 1u;
+    if (PE_parse_boot_argn("tb520fu-epss-boost", &enabled, sizeof(enabled)) && enabled == 0u) {
+        return;
+    }
+    static constexpr uint64_t kDomBase[4] = {0x17d91000ULL, 0x17d92000ULL, 0x17d93000ULL, 0x17d94000ULL};
+    static constexpr unsigned kDomSlots[4] = {2u, 2u, 1u, 3u};
+    uint32_t preMHz[4] = {}, votedMHz[4] = {};
+    uint32_t l3MHz = 0u;
+
+    auto rd32 = [](uintptr_t base, uint32_t reg) -> uint32_t {
+        return *reinterpret_cast<volatile uint32_t *>(base + reg);
+    };
+    auto wr32 = [](uintptr_t base, uint32_t reg, uint32_t v) {
+        *reinterpret_cast<volatile uint32_t *>(base + reg) = v;
+    };
+    auto lutKHz = [](uint32_t row) -> uint32_t {
+        const uint32_t src = row >> 30;
+        const uint32_t lval = row & 0xffu;
+        return src ? (19200u * lval) : 300000u;
+    };
+
+    for (unsigned d = 0u; d < 4u; ++d) {
+        IODeviceMemory *mem = IODeviceMemory::withRange(kDomBase[d], 0x1000u);
+        IOMemoryMap *map = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        if (mem) mem->release();
+        if (!map) continue;
+        const uintptr_t va = static_cast<uintptr_t>(map->getVirtualAddress());
+        if (va && (rd32(va, 0x0u) & 1u)) {
+            preMHz[d] = ((rd32(va, 0x20u) & 0xffu) * 19200u) / 1000u;
+            const uint32_t dcvsCtrl = rd32(va, 0xb0u);
+            const bool filterTurbo = (kDomSlots[d] > 1u);
+            uint32_t prev = 0u, bestKHz = 0u;
+            unsigned bestIdx = 0u;
+            for (unsigned i = 0u; i < 40u; ++i) {
+                const uint32_t row = rd32(va, 0x100u + i * 4u);
+                const uint32_t khz = lutKHz(row);
+                if (!khz || (i > 0u && khz == prev)) break;
+                prev = khz;
+                if (filterTurbo && ((row >> 16) & 7u) == 1u) continue;
+                if (khz >= bestKHz) { bestKHz = khz; bestIdx = i; }
+            }
+            if (preMHz[d] >= 1500u) {
+                votedMHz[d] = preMHz[d];
+            } else if (bestKHz) {
+                wr32(va, 0x320u, bestIdx);
+                if (dcvsCtrl & 1u) {
+                    for (unsigned c = 1u; c < kDomSlots[d]; ++c) wr32(va, 0x320u + c * 4u, bestIdx);
+                }
+                __asm__ volatile("dsb sy" ::: "memory");
+                votedMHz[d] = bestKHz / 1000u;
+            }
+        }
+        map->release();
+    }
+
+    if (IODeviceMemory *mem = IODeviceMemory::withRange(0x17d90000ULL, 0x1000u)) {
+        if (IOMemoryMap *map = mem->map(kIOMapAnywhere | kIOMapInhibitCache)) {
+            const uintptr_t va = static_cast<uintptr_t>(map->getVirtualAddress());
+            if (va && (rd32(va, 0x0u) & 1u)) {
+                uint32_t prev = 0u, bestKHz = 0u;
+                unsigned bestIdx = 0u;
+                for (unsigned i = 0u; i < 40u; ++i) {
+                    const uint32_t row = rd32(va, 0x100u + i * 4u);
+                    const uint32_t khz = lutKHz(row);
+                    if (!khz || (i > 0u && khz == prev)) break;
+                    prev = khz;
+                    if (khz >= bestKHz) { bestKHz = khz; bestIdx = i; }
+                }
+                if (bestKHz) {
+                    wr32(va, 0x90u, bestIdx);
+                    __asm__ volatile("dsb sy" ::: "memory");
+                    l3MHz = bestKHz / 1000u;
+                }
+            }
+            map->release();
+        }
+        mem->release();
+    }
+    printf("TB520FU Services: EPSS boot boost d0=%u->%u d1=%u->%u d2=%u->%u d3=%u->%u L3=%u MHz\n",
+           preMHz[0], votedMHz[0], preMHz[1], votedMHz[1],
+           preMHz[2], votedMHz[2], preMHz[3], votedMHz[3], l3MHz);
+}
 } // namespace
 
 extern "C" const OSMetaClass *native_tb520fu_aes_parent(void)
@@ -202,6 +313,7 @@ extern "C" void native_tb520fu_services_start(void)
     if (__atomic_exchange_n(&gServicesStarted, 1u, __ATOMIC_ACQ_REL)) return;
 
     installBoardHaltRestart();
+    liftSm8650EpssBootFloor();
 
     OSReturn aesLoad = OSKextLoadKextWithIdentifier("com.apple.iokit.IOCryptoAcceleratorFamily");
     const OSSymbol *aesName = OSSymbol::withCString("IOAESAccelerator");
@@ -218,6 +330,9 @@ extern "C" void native_tb520fu_services_start(void)
         return;
     }
     tb520fu_aks_meta_init();
+    tb520fu_audio_meta_init();
+    tb520fu_battery_meta_init();
+    if (tb520fu_otg_meta_init) tb520fu_otg_meta_init();
     if (aesParentOk) tb520fu_aes_meta_init();
     OSReturn status = OSMetaClass::postModLoad(handle);
     if (status != kOSReturnSuccess) {
@@ -233,6 +348,9 @@ extern "C" void native_tb520fu_services_start(void)
         return;
     }
 
+    tb520fu_identity_init();
+    tb520fu_aks_ext_init();
+    tb520fu_fairplay_diag_register();
     installRamNvram(resources);
 
     if (IOService *aks = native_keyevents_allocate()) {
@@ -240,11 +358,15 @@ extern "C" void native_tb520fu_services_start(void)
                            !aks->start(resources) ? "start" : nullptr;
         if (step == nullptr) {
             aks->setProperty("NativeSandboxGrantProcess",
-                             "contextstored,ContextStoreAgen,linkd,securityd,trustd,airportd,"
-                             "bluetoothd,wifip2pd,audiomxd,pboard,LockScreen,gamecontrollerd,"
-                             "appstored,storeaccountd,storedownloadd,akd,accountsd,amsaccountsd,"
-                             "amsengagementd,commerce,nsurlsessiond,App Store,cloudd,fairplayd,"
-                             "installd,secd,loginwindow,WindowServer");
+                             "contextstored,ContextStoreAgen,linkd,securityd,securityd_system,"
+                             "trustd,airportd,bluetoothd,wifip2pd,audiomxd,pboard,LockScreen,"
+                             "gamecontrollerd,appstored,storeaccountd,storedownloadd,appstoreagent,"
+                             "akd,accountsd,appleaccountd,amsaccountsd,amsengagementd,commerce,"
+                             "nsurlsessiond,App Store,System Settings,AppleIDSettings,"
+                             "FamilySettings,FollowUpSettingsExtension,cloudd,fairplayd,"
+                             "fairplaydeviceidentityd,adid,apsd,identityservicesd,applekeystored,"
+                             "coreauthd,ctkd,keybagd,cdpd,followupd,itunescloudd,familycircled,"
+                             "sharingd,installd,secd,loginwindow,WindowServer");
         }
         printf("TB520FU Services: AppleKeyStore %s\n", step ? step : "started");
     }
@@ -259,10 +381,29 @@ extern "C" void native_tb520fu_services_start(void)
         }
     }
 
-    /* Extract GPU firmware from NGPUADD2 synchronously before kern_exec frees GpuAddon. */
+    /* Extract GPU and touch firmware from NGPUADD2 synchronously before kern_exec frees GpuAddon. */
     tb710fu_a750_prepare_firmware();
+    tb520fu_touch_start();
+    tb520fu_keys_start();
+    lapis_cpu_start();
+    tb520fu_pogo_start();
+    tb520fu_wifi_start(); // Finish TCS1 rail votes before starting ADSP.
+    tb520fu_bluetooth_probe();
+    // Register ADSP GLINK clients before the DSP sends its one-shot GLINK OPENs.
+    uint32_t battery = 0, adsp = 0;
+    PE_parse_boot_argn("battery", &battery, sizeof battery);
+    PE_parse_boot_argn("adsp", &adsp, sizeof adsp);
+    if (adsp >= 2) {
+        tb710fu_adsp_probe();
+        if (battery) tb520fu_battery_start();
+        if (tb520fu_sensors_start) tb520fu_sensors_start();
+    }
+    tb520fu_audio_start();
+    if (adsp >= 2) lapis_adsp_run(); // Also poll when audio is disabled.
 
     tb520fu_ethernet_probe();
+    if (tb520fu_iris33_start) tb520fu_iris33_start();
+    if (tb520fu_otg_start) tb520fu_otg_start();
     native_tb520fu_gop_display_start();
 
     resources->release();

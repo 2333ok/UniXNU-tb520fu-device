@@ -48,6 +48,9 @@ archives = [
   "device:scripts/build-tb520fu-macos27-services.py",
   "device:scripts/build-tb520fu-gop-display.py",
   "device:scripts/build-tb520fu-a750.py",
+  "device:scripts/build-tb520fu-iris.py",
+  "device:scripts/build-tb520fu-sensors.py",
+  "device:scripts/build-tb520fu-otg.py",
   "build-libpthread-kernel.py",
 ]
 
@@ -68,6 +71,7 @@ source = "device:dts/tb520fu.dts"
 "macos-27.3-26C5035r" = "tb520fu_macos_defconfig"
 
 [firmware]
+preflight = ["device:scripts/prepare-release-sec.py"]
 config = "tb520fu"
 dsc = "Platforms/Lenovo/tb520fuPkg/tb520fu.dsc"
 fd = "Build/tb520fuPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
@@ -87,7 +91,7 @@ DEVICE_MODEL = "0"
 ENABLE_SECUREBOOT = "0"
 MEMORY_PROTECTION = "TRUE"
 SHIP_MODE = "FALSE"
-BUILDID_STRING = "tb520fu-clean-dev"
+BUILDID_STRING = "tb520fu-main"
 
 [bootimg.image]
 header_version = 4
@@ -104,19 +108,20 @@ lba_bytes = 4096
 
 [payload]
 volume = "TB520FU"
-size_mib = 192
+size_mib = 208
 loader = "firmware"
 title = "UniXNU TB520FU"
 root_policies = "{tree}/build/tb520fu-source-storage/root-policies.bin"
 kernel_args = [
-  "-v",
-  "vc-text=1",
-  "serial=3",
-  "debug=0x14e",
   "-no_slto_panic",
   "sched_preemption_disable_debug_mode=0",
   "interrupt-masked-debug-mode=0",
   "smp=1",
+  "armcpu-edge=1",
+  "platform-sleep=1",
+  "armcpu-spi-ipi=1",
+  "armcpu-self-ipi=1",
+  "diag=1",
   "window-auto=0",
   "use_contiguous_hint=0",
   "kc-segment-release=0",
@@ -126,31 +131,36 @@ kernel_args = [
   "disable-watchdogd=1",
   "-wdt_no_pmu",
   "aks=1",
-  "aks-sls=3",
   "aks-data-identity=2",
   "acm_fastsim=1",
   "data-persist=2",
-  "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd",
   "no-lc=1",
   "timebase-hz=24000000",
   "timebase-user=1",
   "kern.maxvnodes=65536",
   "kt_fixed_zones=120",
+  "tb520fu-gop-settle=12000",
   "tb520fu-gop=1",
   "offline-legacy-gop=1",
   "offline-legacy-validate=1",
   "offline-legacy-transfer=1",
   "offline-legacy-pm=1",
-  "offline-legacy-phase=4",
   "offline-legacy-register=1",
   "offline-legacy-cpu-present=1",
-  "dpu-scanout=0",
-  "vsync=60",
+  "dpu-scanout=2",
+  "gop-hw-vblank=1",
+  "vsync=120",
   "vsync-fixed=1",
   "fb-half=2",
   "gpu-power=9",
   "gpu-metal=1",
   "gpu-addon=1",
+  "adsp=2",
+  "audio=4",
+  "battery=1",
+  "wifi=6",
+  "awdl=1",
+  "bt=4",
   "gpu-stock-dvfs=1",
   "-noprogress",
 ]
@@ -190,5 +200,6 @@ unique_chip_id = "required"
 owned_memory_size = "0x180000000"
 owned_memory_excluded_ranges = 64
 owned_memory_outside_ranges = 64
+owned_memory_outside_reserved = ["0xd0000000:0x10000"]
 packed_data_ramdisk = true
 persistent_data = true

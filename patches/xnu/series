@@ -9,3 +9,15 @@
 0009-macos27-services-and-watchdog.patch
 0010-adreno-pmap-user-mappings.patch
 0011-scanout-writecombine.patch
+0013-macos-desiredvnodes.patch
+0014-libkern-signed-block-descriptors.patch
+0015-smp-secondary-reset-vector.patch
+0016-watchdogd-critical-exit.patch
+0017-smp-secondary-ttbr-clean.patch
+0018-amp-edge-scheduler.patch
+0019-lapis-platform-sleep.patch
+0020-lapis-pm-event-sources.patch
+0021-lapis-wake-calendar.patch
+0022-lapis-cpu-idle.patch
+0023-serial-string-and-vmm-hide.patch
+0024-necp-allow-local-network.patch

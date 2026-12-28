@@ -25,6 +25,7 @@ SHENG_UFS_PIN = 'd9cdb02ce0f9a601224612cbbc791dc71c101801'
 STORAGE_PIN = '7edb88fbae296fb7c8ce2f64e115e116e566d51c'
 UFS_PATCHES = (
     'patches/ufs/0001-sm8650-ufshc-and-partition-override.patch',
+    'patches/ufs/0002-guard-lapis-display-bank.patch',
 )
 
 
