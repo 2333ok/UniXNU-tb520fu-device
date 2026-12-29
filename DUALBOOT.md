@@ -289,3 +289,35 @@ python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
 - 命令成功表示符合已知的**离线配置**。预期同时出现 XBL static inputs PASS 和 EnvDxe handoff BLOCKED。当前 PCD 为 0，PlatformPei 不提供 InfoBlk HOB，不能引导。check_hobs 只模拟指针型 GUID HOB 的结构与值，不读取真实运行时列表。没有验证 InfoBlk 内容、调度器存活、DMA 路由或硬件访问权限。
 - 从 Sec.efi 的 PE 和最终 FD 的 SEC TE 数据段分别提取 72 字节一项的描述表。两表逐字节核对，源文件只用于对照期望集合与范围。48 项包含 SMMU，静态映射不覆盖 UFS_HCI 或 UFS_GCC。映射数量、属性或范围异常需先检查编译开关与 ABI。不能据此推断动态映射。
 - 主机测试覆盖候选缺失与重复、版本及地址异常、HOB 长度与终止、空指针、重复 GUID 和意外 MMIO 覆盖。AAVMF 仍按 B-119 步骤使用模拟诊断驱动，未运行原厂 FD。未开启原厂补丁、独占接管或 XBL HOB。
+
+### B-122 · 不调用遗留调度器的交接边界（离线研究）
+
+**结论**　可以单独构造 InfoBlk 指针 HOB 并用自有消费者验证。不能因此放行未修改的 EnvDxeEnhanced。B-121 的交接受阻结论保留，还存在一个发生在 InfoBlk 判空之前的构造函数依赖。
+
+#### InfoBlk 的两层结构
+
+依据已锁定的 uefi_b.img（SHA-256 6c373fca1377fc4230a87a93da97c9dc0fbba7353d22b23f645cd3ea12ae0cad）。以下 SEC 地址为整个文件的偏移，减去 0x1000 再加 0xa7000000 才是该 PT_LOAD 的地址。EnvDxeEnhanced 位置均为 PE RVA。
+
+| 证据 | 可复用的约束 |
+|---|---|
+| SEC 0x10118–0x10134、0x14de0–0x14e94 | 初始化函数拒绝空地址及重复初始化，将清零长度下限设为 0x5d8，然后写入小端 0x6b6c4249（IBlk）与 0x00010010。0x5d8 是这个版本的结构边界，不代表整页都可以重新初始化。 |
+| SEC 0x10174–0x101a0、0x114ac–0x114e4 | 另有 +0x20、+0x28、+0x144 写入。字符串路径将内容复制到页内 +0x5d8，并将其指针写入 +8。不能将尾部视作空闲缓冲，不能只伪造头部。 |
+| SEC 0x14eb0–0x14edc、Env 0x622c–0x624c | GUID 90a49afd-422f-08ae-9611-e788d3804845，GUID HOB 总长 32，+0x18 为 8 字节物理地址。仅在校验后才可发布地址，不能内联 4 KiB 页面或再增加一级指针。 |
+| Env 0x281c–0x2844、0x1e10、0x8f78 起 | 会回写 +0x70、+0x98 及其他位置，消费者要求可写并且生命周期足够长。不能把原厂保留页当只读占位符传入。 |
+
+联想和 SteamOS 均预留 Info_Blk 0xa7601000+0x1000。参考 [PlatformPei.c](https://github.com/Project-Silicium/Mu-Silicium/blob/8d73b66ab554f9ab6134b58839bb1e46ebd47688/Silicon/Qualcomm/QcomPkg/Library/PlatformPeiLib/PlatformPei.c) 只转交地址，没有重建上述内容。UEFI 分区文件包含初始化代码，不包含当前开机的 RAM 页。没有证据表明它在二次引导时一定有效。
+
+#### 调度器调用链
+
+对照 SteamOS 872db5c 的 APRIORI 和 B-121 原始 EnvDxeEnhanced（SHA-256 584d41eba0f751eb205ceb216bed2c66b5b751bb6bf679cf5cab62a3ac41da91）。
+
+1. PlatformPei 的 BuildXblHobs 在 Scheduler 非空时通过 CreateFvList 调用旧 Lock.InitLock。按当前实现传入两个零地址可以跳过此段，但仍同时发布 InfoBlk、Shim、Prodmode，且没有校验 InfoBlk 内容。单独开启 PCD 会先扫描旧 SEC，不满足本方案。
+2. Env 0x118c 先运行构造函数列表。0x1368 → 0x6c94 查询 Kernel 协议，失败或空值时经 0x6d58 查 Scheduler HOB。0x14b8 → 0x7c4c 查缓存，未命中且没有接口时返回 EFI_NOT_FOUND，0x14cc–0x14fc 转到 ASSERT。其后才是 0x1204 → 0x15d4 → 0x2810 读取 InfoBlk。B-121 中排在 Env 前面的 DxeCore、PcdDxe 未检出这两个 GUID 的字面值，不能假定已有提供者。
+3. 0x7c74 取接口 +0x48（WDog），0x7c34 在非空时经 +0x20 间接调用，见 0x9020 异常路径。0x2884 → 0x2728 另有 UefiCfg 锁路径，0x27a0 → 0x6ab4 对版本足够且 Lock 有效的接口在 0x6b04 调 InitLock。即使本地 SEC 跳过 FV 锁，直接发布旧表仍可让 DXE 使用旧函数。不能用空函数表、总返回成功的桩或关闭断言替代服务。
+4. Env 0x2c18 还有 DTB Extension 路径，非空时复制 0x138 字节并尝试发布协议。旧表的浅拷贝不消除函数指针。ShimLoader.c 提供本地 UEFI Config 和 SerialPort 查询，但 ShimInstallLib 目前不保存注册。尚未证明足以覆盖所有原厂调用。
+
+#### 建议的离线验证顺序
+
+- 首先保留 PCD=0。在独立主机模型中分开校验保留地址、可写属性、头部、长度及已知内嵌指针。只在合成私有页模拟初始化，未知字段和回调默认拒绝。拒绝直接清空原厂页、重复 HOB、跨页或未终止字符串。用自有测试消费者模拟写入并比较邻接哨兵。当前实际只验证了合成头部编码和指针 HOB，没有完整页样本。
+- 对不含原厂驱动的模拟环境单独构造 InfoBlk HOB。禁止 GetXblHobAddresses、CreateFvList、旧 Scheduler/DTB Extension 以及旧 Kernel 协议回退。真实固件若检测到既有同名接口需先确认来源，无法证明则停止派发。不要让测试消费者的成功自动放行原厂驱动。
+- 若必须执行原厂 Env，先审核本地实现的 Kernel 协议可行性，逐项覆盖 WDog、Mutex、Lock 与异常路径，包括失败语义和退出生命周期。更小的备选方案是只实现下游所需的源码协议并保留静态内存图，分别核实 RAM Partition、配置和 SMEM 的使用者，未确认前不派发 RamManagerDxe 或 UFS。两种方案均未实现。维持 B-119/B-121 仅供离线和 DMA 归属未定的限制。
