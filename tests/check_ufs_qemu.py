@@ -10,6 +10,7 @@ parser.add_argument('output', type=Path)
 parser.add_argument('image', type=Path)
 parser.add_argument('--qemu', default='qemu-system-aarch64')
 parser.add_argument('--bios', default='/usr/share/AAVMF/AAVMF_CODE.fd')
+parser.add_argument('--diag-test', action='store_true')
 a = parser.parse_args()
 image = a.image.resolve()
 out = a.output.resolve()
@@ -62,6 +63,16 @@ with tempfile.TemporaryDirectory(dir=out) as temp:
         finally:
             if vm.poll() is None:
                 vm.kill()
+    if a.diag_test:
+        text = log.read_text(errors='replace')
+        expected = {'LAPIS DIAG PASS': 1, 'LAPIS MMIO SKIP': 7, 'LAPIS READ SKIP': 3,
+                    'LAPIS UFSDXE UNCONFIRMED files=1 owners=0': 3,
+                    'LAPIS UFSDXE FV_CALLBACK_MATCH files=1 owners=1': 1,
+                    'LAPIS READ ERROR': 2, 'LAPIS GPT INVALID': 1, 'LAPIS GPT HEADER_OK': 1}
+        for marker, count in expected.items():
+            if text.count(marker) != count:
+                raise RuntimeError(f'expected {count} instances of {marker}, inspect {log}')
+        print('LAPIS DIAG PASS (seven cases, mock FV origin and error paths)')
     commands = trace.read_text().splitlines()
     prefix = 'ufs_exec_scsi_cmd slot 0, lun 0x0, opcode '
     capacity = commands.count(prefix+'0x25')

@@ -62,8 +62,8 @@ gMemoryDescriptor[] = {
   {"IMEM_Cookie_Base",    0x146AA000, 0x00016000, AddDev, MMAP_IO, INITIALIZED, Conv,   NS_DEVICE},
 
   // Register Regions
-#ifdef LAPIS_EXCLUSIVE_WARM
-  // Optional UFS handoff only. No ICE, MCQ, PHY or other GCC pages.
+#if defined(LAPIS_EXCLUSIVE_WARM) || defined(LAPIS_UFS_DIAGNOSTIC)
+  // Optional UFS handoff or read-only probe. No ICE, MCQ, PHY or other GCC pages.
   {"UFS_GCC",             0x00177000, 0x00001000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
   {"UFS_HCI",             0x01D84000, 0x00003000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
 #endif

@@ -138,3 +138,33 @@ python3 -B "$D/tests/check_ufs_qemu.py" "$T" build/B112/probe/menu.sim \
 ```
 
 ASan/UBSan 主机测试模拟 SM8650 时钟、队列、SMMU 寄存器、响应异常和超时。虚拟机执行 LapisWarm 的拒绝接管检查，用 QEMU PCI UFS 和共用 ufs_io.h 发出读命令，通过模拟高通 LU0 路径运行 LapisUfs 并验证菜单交接。QEMU 8.2 返回的 sense 段长度字节序在 tests/qemu_ufs.c 单独适配。虚拟机未执行 SM8650 MMIO 或验证真实 DMA、功耗状态、Android 与 macOS 切换。
+
+## B-115　板级只读诊断 LapisDiag.efi
+
+独立 ARM64 UEFI 应用，结果输出到 ConOut。未接入默认 FV 或启动流程，不加载厂商驱动，不连接控制器，不建立 DMA 映射，不清状态位，不发写盘、复位或唤醒命令。仅在备份、主机和虚拟机条件下验证。固件自身执行 ReadBlocks 时可能操作队列或改变电源状态。
+
+### 判读方法
+
+数值均为十六进制。先看设备路径和回调来源，再看实际读结果。
+
+- `BIO scan` 统计标准 UFS 或高通 LU0 的固定整盘路径。另有符合目标几何但路径不明的整盘、介质不匹配或多个候选时跳过读取。只接受 4 KiB × 60884992 块，IoAlign 不超过 4096 且为 0 或 2 的幂。
+- `UFSDXE FV_CALLBACK_MATCH` 要求唯一 LoadedImage 的末端固件文件 GUID 是 0d35cd8e-97ea-4f9a-96af-0f0d89f76567，且 ReadBlocks 的入口地址位于该映像范围内。只说明运行时回调归属，不能核验二进制版本。转发桩或缺少 FilePath 都可能造成 UNCONFIRMED。高通 LU0 路径单独不足以确认原厂驱动。
+- `READ OK LBA1` 表示唯一候选成功读取一次 4096 字节且 MediaId 未变。`GPT HEADER_OK` 仅检查主表头签名、版本、长度、位置与 CRC。允许原始 Android 布局，无需独立 ESP。未读分区数组和备份表，不输出盘内数据。失败无重试。返回 EFI_NOT_FOUND 表示没有已识别路径，EFI_NO_MAPPING 表示不可唯一安全读取，EFI_VOLUME_CORRUPTED 表示已读但头校验失败。
+- `MMIO SKIP` 为默认行为。板级调用者必须先确认 MMIO 访问权限、供电和映射，再单独编译带 LAPIS_UFS_DIAGNOSTIC 的 MemoryMapLib，并在 LoadOptions 传入含 NUL 的 ASCII 字符串 `lapis-sm8650-diag-mmio-v1`。程序还检查 DXE GCD 描述符种类、读保护和窗口边界。不满足时显示 SKIP_MAP。该检查不能防止安全固件拒绝访问引起的同步异常。当前没有板级调用者，切勿据此推定寄存器可读。
+- `before` 在枚举前，`after` 在唯一一次 ReadBlocks 返回后。GCC 检查 GDSC、AXI、AHB、聚合时钟，时钟不满足则不读 HCI。HCI、IRQ、QUEUE 记录 CAP、版本、启用状态、中断、门铃、运行和 MCQ 状态。STOPPED_READY 只描述采样瞬间，不能证明控制器无主。
+- `SID60` 按有效 SMR 及掩码匹配 SID 0x60，记录命中数、首个槽位、SMR、S2CR、目标 CB 的 SCTLR、同 CB 的其他映射数和最高 CB 使用情况。SHARED 包括掩码覆盖和共用 CB。MULTIPLE、UNSTABLE、UNSUPPORTED、INVALID 均不能用于接管决策。未匹配时报告全局缺省策略。寄存器归属只能定位流和上下文，不能推断具体软件所有者。未采集字段以 ffffffff 标示，错误时忽略不完整统计。
+
+### 主机复现
+
+```bash
+D=work/tb520fu
+T=build/B115
+F=build/tb520fu-main
+bash "$D/tests/build_ufs_checks.sh" "$F/feeds/mu_basecore-8f10084c/MdePkg/Include" "$T" \
+  --diag-test "$F/uefi-sheng/Silicon/Silicium/SiliciumPkg/Include"
+python3 -B "$D/tests/check_ufs_qemu.py" "$T" build/B112/probe/menu.sim --diag-test \
+  --qemu build/B112/tools/usr/bin/qemu-system-aarch64 \
+  --bios build/B112/tools/usr/share/AAVMF/AAVMF_CODE.fd
+```
+
+ASan/UBSan 用模拟寄存器验证控制器与 SMMU。AAVMF 加载实际 LapisDiag.efi，覆盖无候选、对齐超限、重复候选、读取失败、介质变化、坏 GPT、成功读取七种情况。MOCK FV 范围内的 LoadedImage 是测试夹具，未执行联想 PE，读取失败、介质变化和坏 GPT 由测试回调注入。七轮均跳过物理 MMIO。唯一成功读来自 QEMU PCI UFS 的 LBA 1。后续菜单和接收器由 Probe.efi 启动，不能将整段 scsi.log 的读取次数计为诊断开销。

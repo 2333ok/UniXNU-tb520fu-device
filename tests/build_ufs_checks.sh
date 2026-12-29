@@ -3,6 +3,9 @@ set -euo pipefail
 board=$(cd "$(dirname "$0")/.." && pwd -P)
 inc=$(realpath "$1")
 out=$(realpath -m "$2")
+if [[ ${3:-} == --diag-test ]]; then
+    silicium=$(realpath "${4:?SiliciumPkg Include directory}")
+fi
 mkdir -p "$out"
 cd "$board"
 extra=()
@@ -18,6 +21,19 @@ build firmware/dualboot/lapis_ufs.c LapisUfs efi_boot_service_driver entry
 if [[ ${3:-} == --warm-test ]]; then
     (cd "$out" && xxd -i LapisWarm.efi >warm_bytes.h)
     extra=(-DTEST_WARM_GATE)
+fi
+if [[ ${3:-} == --diag-test ]]; then
+    build firmware/dualboot/ufs_diag.c LapisDiag efi_application entry
+    (cd "$out" && xxd -i LapisDiag.efi >diag_bytes.h)
+    extra=(-DTEST_DIAG)
+    gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+        -no-pie tests/ufs_diag.c -o "$out/diag-test"
+    "$out/diag-test"
+    clang-18 -target aarch64-pc-windows-msvc -Wall -Wextra -Werror -Oz -ffreestanding \
+        -mstrict-align -mgeneral-regs-only -fshort-wchar -DLAPIS_UFS_DIAGNOSTIC \
+        -I"$inc" -I"$inc/AArch64" -I"$silicium" \
+        -c firmware/overlay/Platforms/Lenovo/tb520fuPkg/Library/MemoryMapLib/MemoryMapLib.c \
+        -o "$out/map-diag.obj"
 fi
 build tests/qemu_ufs.c Probe efi_application probe
 gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \

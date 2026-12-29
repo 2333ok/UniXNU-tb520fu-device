@@ -47,7 +47,7 @@ static int header(uint8_t *p, uint32_t lba, uint32_t checksum) {
         !le(p+76) && le(p+80) == 128 && le(p+84) == 128 && le(p+88) == checksum;
 }
 
-static int discover(LapisEsp *d, ReadSector read) {
+static inline int discover(LapisEsp *d, ReadSector read) {
     static const uint8_t zero[128];
     static const uint8_t esp[] = {0x28,0x73,0x2a,0xc1,0x1f,0xf8,0xd2,0x11,
                                   0xba,0x4b,0,0xa0,0xc9,0x3e,0xc9,0x3b};
@@ -103,7 +103,7 @@ static int discover(LapisEsp *d, ReadSector read) {
     return 1;
 }
 
-static int fits(const LapisEsp *d, uint64_t start, uint64_t blocks) {
+static inline int fits(const LapisEsp *d, uint64_t start, uint64_t blocks) {
     return start < d->count && blocks <= d->count-start;
 }
 

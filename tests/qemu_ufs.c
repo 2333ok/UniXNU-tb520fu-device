@@ -5,6 +5,14 @@
 #include <Protocol/DevicePath.h>
 #include <Protocol/PartitionInfo.h>
 #include "driver_bytes.h"
+#ifdef TEST_DIAG
+#include "diag_bytes.h"
+#include <Protocol/LoadedImage.h>
+enum { NORMAL, IO_ERROR, NEW_MEDIA, BAD_GPT };
+static unsigned fault;
+static unsigned diagReads;
+static int diagActive;
+#endif
 #ifdef TEST_WARM_GATE
 #include "warm_bytes.h"
 #endif
@@ -82,6 +90,14 @@ static UfsQueue queue = {.get=getReg,.put=reg,.sync=barrier,.delay=stall};
 static EFI_STATUS EFIAPI fetch(EFI_BLOCK_IO_PROTOCOL *io, UINT32 mid, EFI_LBA lba,
                                 UINTN bytes, VOID *dst) {
     (void)io;
+#ifdef TEST_DIAG
+    if (diagActive) {
+        if (diagReads++ || lba != 1 || bytes != BLOCK || !dst) return EFI_ACCESS_DENIED;
+        if (fault == IO_ERROR) return EFI_DEVICE_ERROR;
+        if (fault == NEW_MEDIA) { io->Media->MediaId++; return EFI_SUCCESS; }
+        if (fault == BAD_GPT) { *(UINT8 *)dst = 0; return EFI_SUCCESS; }
+    }
+#endif
     if (mid || bytes != BLOCK || lba > LAST || !dst || ((UINTN)dst % BLOCK)) return EFI_INVALID_PARAMETER;
     return transfer(&queue,0,lba,dst) == UfsOk ? EFI_SUCCESS : EFI_DEVICE_ERROR;
 }
@@ -99,6 +115,49 @@ static EFI_STATUS load(EFI_HANDLE image) {
     return bs->StartImage(driver,NULL,NULL);
 }
 
+#ifdef TEST_DIAG
+static int diagnose(EFI_HANDLE image, EFI_STATUS expected, unsigned reads) {
+    EFI_HANDLE app;
+    if (EFI_ERROR(bs->LoadImage(FALSE,image,NULL,LapisDiag_efi,LapisDiag_efi_len,&app))) return 0;
+    diagActive = 1;
+    diagReads = 0;
+    EFI_STATUS status = bs->StartImage(app,NULL,NULL);
+    diagActive = 0;
+    return status == expected && diagReads == reads;
+}
+
+// Controlled LoadedImage fixture: first outside, then inside the callback range.
+// No vendor code is loaded. The fixture is removed before booting the menu.
+static int checkDiag(EFI_HANDLE image) {
+    EFI_GUID loaded = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+    EFI_HANDLE mock = NULL;
+    static UINT8 fv[] = {4,6,20,0,0x8e,0xcd,0x35,0x0d,0xea,0x97,0x9a,0x4f,
+                         0x96,0xaf,0x0f,0x0d,0x89,0xf7,0x65,0x67,127,255,4,0};
+    static EFI_LOADED_IMAGE_PROTOCOL fixture = {
+        .Revision=EFI_LOADED_IMAGE_PROTOCOL_REVISION,.FilePath=(void *)fv,.ImageSize=4
+    };
+    say(L"LAPIS MOCK FV BEGIN\r\n");
+    fixture.ImageBase = (void *)((UINTN)fetch+4);
+    if (EFI_ERROR(bs->InstallMultipleProtocolInterfaces(&mock,&loaded,&fixture,NULL))) return 0;
+    fault = IO_ERROR;
+    if (!diagnose(image,EFI_DEVICE_ERROR,1)) return 0;
+    fault = NEW_MEDIA;
+    if (!diagnose(image,EFI_MEDIA_CHANGED,1)) return 0;
+    raw.MediaId = 0;
+    fault = BAD_GPT;
+    if (!diagnose(image,EFI_VOLUME_CORRUPTED,1)) return 0;
+    fixture.ImageBase = (void *)(UINTN)fetch;
+    fault = NORMAL;
+    if (!diagnose(image,EFI_SUCCESS,1) ||
+        EFI_ERROR(bs->UninstallMultipleProtocolInterfaces(mock,&loaded,&fixture,NULL))) return 0;
+    say(L"LAPIS MOCK FV END\r\n");
+    return 1;
+}
+#else
+#define diagnose(image,status,reads) 1
+#define checkDiag(image) 1
+#endif
+
 static void test(EFI_HANDLE image) {
     EFI_HANDLE h = NULL, child;
     if (load(image) != EFI_NOT_FOUND) { say(L"Unexpected provider\r\n"); return; }
@@ -107,6 +166,7 @@ static void test(EFI_HANDLE image) {
         bs->StartImage(child,NULL,NULL) != EFI_ACCESS_DENIED) return;
     say(L"LAPIS WARM GUARD PASS\r\n");
 #endif
+    if (!diagnose(image,EFI_NOT_FOUND,0)) return;
     if (!init()) { say(L"UFS init failed\r\n"); return; }
     queue.cpu = (void *)dma;
     queue.bus = dma;
@@ -119,12 +179,13 @@ static void test(EFI_HANDLE image) {
     if (load(image) != EFI_NOT_FOUND) return;
     raw.RemovableMedia = FALSE;
     raw.IoAlign = 8192;
+    if (!diagnose(image,EFI_NO_MAPPING,0)) return;
     if (load(image) != EFI_NOT_FOUND) return;
     raw.IoAlign = BLOCK;
     if (EFI_ERROR(bs->InstallMultipleProtocolInterfaces(&second,&dp,other,&bio,&source,NULL)) ||
-        load(image) != EFI_NO_MAPPING ||
+        !diagnose(image,EFI_NO_MAPPING,0) || load(image) != EFI_NO_MAPPING ||
         EFI_ERROR(bs->UninstallMultipleProtocolInterfaces(second,&dp,other,&bio,&source,NULL)) ||
-        EFI_ERROR(load(image))) { say(L"ESP discovery failed\r\n"); return; }
+        !checkDiag(image) || EFI_ERROR(load(image))) { say(L"ESP discovery failed\r\n"); return; }
     EFI_HANDLE *list;
     UINTN n;
     EFI_BLOCK_IO_PROTOCOL *ro;
@@ -141,6 +202,9 @@ static void test(EFI_HANDLE image) {
         ro->ReadBlocks(ro,0,ro->Media->LastBlock+1,BLOCK,bounce) != EFI_INVALID_PARAMETER ||
         ro->ReadBlocks(ro,1,0,BLOCK,bounce) != EFI_MEDIA_CHANGED ||
         load(image) != EFI_ALREADY_STARTED) return;
+#ifdef TEST_DIAG
+    say(L"LAPIS DIAG PASS\r\n");
+#endif
     say(L"LAPIS ESP RO PASS\r\n");
     UINTN off = sizeof(VENDOR_DEVICE_PATH)+sizeof(HARDDRIVE_DEVICE_PATH);
     copy(filePath,path,off);
