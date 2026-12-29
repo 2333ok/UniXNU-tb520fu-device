@@ -1,55 +1,70 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include "../firmware/dualboot/sm8650_stream.h"
 
 static uint32_t regs[0xd0000/4];
-static uint64_t table[1536];
+static uint64_t table[2048];
 int main() {
     unsigned writes = 0;
     bool clean = false;
     auto get = [](unsigned off) { assert(off < sizeof(regs)); return regs[off/4]; };
     auto set = [&](unsigned off,uint32_t v) {
         assert(clean && off < sizeof(regs));
+        if (off >= 0x1000u && off < 0x1800u) assert(((v >> 16) & 3u) != 0u); // QHEE Stage-2 trap guard
+        if ((off & 0xfffu) == 0x7f0u) { regs[(off - 0x7f0u + 0x7f4u)/4] = 0; writes++; return; }
         regs[off/4] = v;
         writes++;
     };
     LapisStream s;
-    auto start = [&]() { return attach(s,table,0x120000000,get,set,[&](){clean=true;}); };
+    auto start = [&]() { return attach(s,table,0x120000000ULL,get,set,[&](){clean=true;}); };
     assert(!start());
-    regs[8] = (1u<<30)|64;
-    regs[9] = (5u<<28)|16;
-    regs[10] = (1u<<12)|0x121;
+    // Exact HA2437CC geometry (107 SMRs, 128 pages, 71 CBs, 36-bit IAS/OAS/UBS)
+    regs[8] = 0x4c017e6bu;
+    regs[9] = 0x60000047u;
+    regs[10] = 0x00005111u;
     assert(!start() && !writes);
-    regs[0] = 0x400;
-    regs[0x800/4] = 0x80000060;
-    assert(!start());
-    regs[0x800/4] = 0x80000072;
-    regs[0xc00/4] = 15;
-    assert(!start());
-    regs[0xc00/4] = 2;
-    regs[79*1024] = 1;
+    regs[0] = 0x00290406u;
+
+    // 1. Unique unshared SID 0x60 on CB0 (pre-detach real HA2437CC state) -> moves to CB70 and restores CB0 on detach!
+    regs[0x800/4] = 0x80000060u;
+    regs[0xc00/4] = 0u;
+    regs[(128u*4096u)/4] = 0x0a9f00e0u;
+    // Shared CB0 must be refused:
+    regs[0x804/4] = 0x80000540u;
+    regs[0xc04/4] = 0u;
     assert(!start() && !writes);
-    regs[79*1024] = 0;
-    assert(start() && s.armed && s.bank == 15);
-    assert(get(0x800+4*s.slot) == 0x80000060 && get(0xc00+4*s.slot) == 15);
-    for (unsigned i=0; i<1536; i++) {
-        if (i == 1) assert(table[i] == 0x120001003);
-        else if (i == 512) assert(table[i] == 0x120002003);
-        else if (i >= 1024 && i < 1027)
-            assert(table[i] == ((0x120003000ull+(i-1024)*4096) | 0x743 | (3ull<<53)));
-        else assert(table[i] == 0);
-    }
-    assert(!start());
-    regs[0xc00/4+s.slot] = 3;
-    assert(!detach(s,get,set));
-    regs[0xc00/4+s.slot] = 15;
-    assert(detach(s,get,set) && !s.cb && !get(0x800+4*s.slot));
-    assert(get(0x800) == 0x80000072 && get(0xc00) == 2);
-    regs[79*1024+0x7f4/4] = 1;
-    assert(!start() && !s.armed && !get(0x800+4*s.slot));
-    assert(!detach(s,get,set));
-    regs[79*1024+0x7f4/4] = 0;
-    assert(detach(s,get,set));
-    puts("SM8650 SID ownership, three DMA pages and release PASS");
+    regs[0xc04/4] = 1u;
+    // Top bank busy must be refused:
+    regs[0xc04/4] = 70u;
+    assert(!start() && !writes);
+    regs[0xc04/4] = 1u;
+    // Active bank ASID collision (ASID=70) must be refused:
+    regs[(128u+1u)*4096u/4] = 1u;
+    regs[0x1000/4 + 1u] = 1u << 16;
+    regs[((128u+1u)*4096u + 0x24u)/4] = 70u << 16;
+    assert(!start() && !writes);
+    regs[((128u+1u)*4096u + 0x24u)/4] = 1u << 16;
+    // Attach succeeds on slot 0 -> CB70, leaving CB0 untouched:
+    assert(start() && s.armed && s.slot == 0 && s.bank == 70);
+    assert(get(0x800) == 0x80000060u && get(0xc00) == 70u);
+    assert(table[0] == 0x120001003ULL && table[1] == 0x120002003ULL && table[513] == 0x120002003ULL);
+    assert(table[1024] == 0x120003003ULL);
+    for (unsigned i=0; i<3; i++)
+        assert(table[1536+i] == ((0x120004000ULL + i*4096ULL) | 0x743ULL | (3ULL<<53)));
+    assert(detach(s,get,set) && !s.cb && get(0x800) == 0x80000060u && get(0xc00) == 0u);
+    assert(get((128u+70u)*4096u) == 0u && get(0x1000+4*70) == (1u<<16) && get(0x1800+4*70) == 1u);
+    assert(get(128u*4096u) == 0x0a9f00e0u);
+
+    // 2. Detached SMR[0] path (exact LanaiPkg ArmSmmuDetach post-state on HA2437CC B-143:
+    //    SMR0=0x00000060 VALID=0, S2CR0=0x00020000): allocates slot 0, clears SMR0 & restores S2CR0 on detach.
+    regs[0x800/4] = 0x00000060u;
+    regs[0xc00/4] = 0x00020000u;
+    assert(start() && s.armed && s.slot == 0 && s.bank == 70);
+    assert(get(0x800) == 0x80000060u && get(0xc00) == 70u);
+    assert(detach(s,get,set) && !s.cb && get(0x800) == 0u && get(0xc00) == 0x00020000u);
+
+    puts("SM8650 4-page SMMU, ASID check, QHEE-safe detach and release PASS");
+    return 0;
 }

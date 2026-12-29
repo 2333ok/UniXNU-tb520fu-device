@@ -16,8 +16,8 @@ static void write32(unsigned off,uint32_t v) {
 }
 extern "C" int mapStream(uint64_t phys) {
     return attach(stream,reinterpret_cast<uint64_t *>(phys),phys,read32,write32,[=]() {
-        for (unsigned i=0; i<12288; i+=64)
-            __asm__ volatile("dc cvac, %0" :: "r"(phys+i) : "memory");
+        for (unsigned i=0; i<16384; i+=64)
+            __asm__ volatile("dc civac, %0" :: "r"(phys+i) : "memory");
         __asm__ volatile("dsb sy" ::: "memory");
     });
 }

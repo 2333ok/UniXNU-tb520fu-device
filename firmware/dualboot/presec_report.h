@@ -178,18 +178,27 @@ static void show64(const char *key, UINT64 v) {
     show("", (UINT32)v);
 }
 static int runWarmGpt(const LapisHandoff *h, volatile Console *c, unsigned capacity) {
-    const PreRecord *r = &h->record;
-    logText("TB520FU / WARM-GPT   READ-ONLY LUN0   /   Android menu in 8s\r\n");
-    show("Build ", PRE_EPOCH); show("   EL ", h->el); show("   CR ", r->cr);
-    show("   CB0 ", r->ctl);
-    show("\r\nPRE RING ", h->ufs.point[0].word[UTRLBA]);
-    show(" TM ", h->ufs.point[0].word[UTMRLBA]);
-    show(" RUN ", h->ufs.point[0].word[RUN]);
-    show(" DELTA ", h->ufs.changed);
-    int eligible = (r->state == PRE_DISABLED && r->ctl == 0x0a9f00e0u &&
+    int eligible = 1;
+    if (h) {
+        const PreRecord *r = &h->record;
+        logText("TB520FU / WARM-GPT   READ-ONLY LUN0   /   Android menu in 8s\r\n");
+        show("Build ", PRE_EPOCH); show("   EL ", h->el); show("   CR ", r->cr);
+        show("   CB0 ", r->ctl);
+        show("\r\nPRE RING ", h->ufs.point[0].word[UTRLBA]);
+        show(" TM ", h->ufs.point[0].word[UTMRLBA]);
+        show(" RUN ", h->ufs.point[0].word[RUN]);
+        show(" DELTA ", h->ufs.changed);
+        eligible = (r->state == PRE_DISABLED && r->ctl == 0x0a9f00e0u &&
                     h->ufs.changed == 0u &&
                     (h->ufs.point[0].state == U_RUNNING || h->ufs.point[0].state == U_STOPPED) &&
                     h->ufs.point[1].state == h->ufs.point[0].state);
+    } else {
+        logText("TB520FU / WARM-STD (STOCK SEC + DETACH)   /   Android menu in 8s\r\n");
+        show("Build ", PRE_EPOCH);
+        show("   SMR0 ", wg_smmu_r(NULL, 0x800u));
+        show("   S2CR0 ", wg_smmu_r(NULL, 0xc00u));
+        show("   CR0 ", wg_smmu_r(NULL, 0x00u));
+    }
     if (!eligible) {
         logText("\r\nWARM GPT SKIPPED (presec gate)\r\n");
         report.status = EFI_NOT_READY;
@@ -255,6 +264,10 @@ static int runWarmGpt(const LapisHandoff *h, volatile Console *c, unsigned capac
 #endif
 
 static int boardReport(void) {
+#if defined(LAPIS_WARM_STD) && defined(LAPIS_BOARD_RAMOOPS)
+    (void)findSample; (void)render; (void)envelope;
+    return runWarmGpt(NULL, (volatile Console *)(UINTN)0xa2000000, 0x200000 - sizeof(Console));
+#else
     EFI_GUID hob=HOB_LIST_GUID;
     const void *list=NULL;
     for (UINTN i=0;i<sys->NumberOfTableEntries;i++) {
@@ -275,5 +288,6 @@ static int boardReport(void) {
 #else
     static UINT32 mock[4096];
     return render(findSample(list,0x200000),(volatile Console *)mock,sizeof(mock)-sizeof(Console));
+#endif
 #endif
 }

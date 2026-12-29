@@ -6,7 +6,7 @@ dev=$(realpath "$1")
 out=$(realpath -m "$2")
 profile=diag
 if (( $# != 2 )); then
-    [[ $# == 4 && ( $3 == --stock-ufs-offline || $3 == --presec || $3 == --warm-gpt ) ]] || exit 2
+    [[ $# == 4 && ( $3 == --stock-ufs-offline || $3 == --presec || $3 == --warm-gpt || $3 == --warm-std ) ]] || exit 2
     profile=${3#--}
     root=$(realpath "$4")
     [[ $out == "$root"/build/tb520fu-dev/* && ! -e $out ]] || exit 2
@@ -37,7 +37,7 @@ elif [[ $profile == presec || $profile == warm-gpt ]]; then
     python3 -B "$board/tests/presec/overlay.py" "$mu"
 fi
 extra_build=()
-if [[ $profile == warm-gpt ]]; then
+if [[ $profile == warm-gpt || $profile == warm-std ]]; then
     extra_build+=(-D LAPIS_UFS_DIAGNOSTIC=1)
 fi
 build -p Platforms/Lenovo/tb520fuPkg/tb520fu.dsc -a AARCH64 -b DEBUG -t CLANGPDB -n 8 \

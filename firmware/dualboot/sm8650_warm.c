@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Explicit board handoff, never dispatched automatically. This unit is linked
 // only into the optional warm driver, not LapisUfs.efi or the production FV.
+// Updated with HA2437CC B-140..B-142 hardware fixes: quiesce live UTRLRSR=1,
+// 7-page (4 table + 3 DMA) SMMU stage-1 mapping, W-LUN 0xD0 active wake, and
+// QHEE-safe teardown on ExitBootServices / abort.
 #include <Uefi.h>
 #include <Protocol/LoadedImage.h>
 #include "sm8650_queue.h"
@@ -11,6 +14,7 @@ static EFI_BOOT_SERVICES *services;
 static EFI_EVENT exitEvent;
 static SavedList list;
 static EFI_PHYSICAL_ADDRESS pages;
+static UINT32 cacheLine = 64;
 static int online;
 
 static UINT32 mmio(UINTN base, unsigned off) {
@@ -24,13 +28,13 @@ static int get(UINT32 off, UINT32 *v) {
     return 1;
 }
 static int put(UINT32 off, UINT32 v) {
-    if (off != 0x50 && off != 0x54 && off != 0x58 && off != 0x60) return 0;
+    if (off != 0x20 && off != 0x50 && off != 0x54 && off != 0x58 && off != 0x60) return 0;
     *(volatile UINT32 *)(UINTN)(LAPIS_HCI+off) = v;
     __asm__ volatile("dsb sy" ::: "memory");
     return 1;
 }
 static void syncDma(int before) {
-    for (UINTN i=pages+12288; i<pages+24576; i+=64) {
+    for (UINTN i=pages+16384; i<pages+28672; i+=cacheLine) {
         if (before) __asm__ volatile("dc civac, %0" :: "r"(i) : "memory");
         else __asm__ volatile("dc ivac, %0" :: "r"(i) : "memory");
     }
@@ -60,7 +64,7 @@ int warmRead(UINT32 lba, VOID *dst) {
 EFI_STATUS warmAbort(void) {
     services->CloseEvent(exitEvent);
     if (!stop()) return EFI_DEVICE_ERROR;
-    services->FreePages(pages,6);
+    services->FreePages(pages,7);
     return EFI_SUCCESS;
 }
 
@@ -76,20 +80,23 @@ EFI_STATUS warmStart(EFI_HANDLE image, EFI_BOOT_SERVICES *bs) {
         if (((CHAR8 *)li->LoadOptions)[i] != contract[i]) return EFI_ACCESS_DENIED;
     UINT64 ctr;
     __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
-    if (((ctr>>16)&15) != 4 || !clocks(gcc) || !warm(&u)) return EFI_NOT_READY;
+    cacheLine = 4u << ((ctr>>16)&15u);
+    if (cacheLine < 16u || cacheLine > 256u || !clocks(gcc) || !warm(&u)) return EFI_NOT_READY;
     services = bs;
     pages = (1ULL<<36)-1;
-    EFI_STATUS s = bs->AllocatePages(AllocateMaxAddress,EfiReservedMemoryType,6,&pages);
+    EFI_STATUS s = bs->AllocatePages(AllocateMaxAddress,EfiReservedMemoryType,7,&pages);
     if (EFI_ERROR(s)) return s;
     s = bs->CreateEvent(EVT_SIGNAL_EXIT_BOOT_SERVICES,TPL_NOTIFY,leave,NULL,&exitEvent);
     if (EFI_ERROR(s)) {
-        bs->FreePages(pages,6);
+        bs->FreePages(pages,7);
         return s;
     }
-    u.cpu = (void *)(pages+12288);
+    u.cpu = (void *)(pages+16384);
     s = EFI_NOT_READY;
-    if (mapStream(pages) && beginList(&u,&list)) {
-        enum UfsResult r = capacityCheck(&u);
+    if (quiesceList(&u,&list) && mapStream(pages) && beginList(&u,&list)) {
+        enum UfsResult r = ufsNop(&u);
+        if (r == UfsOk) r = ufsWakeActive(&u);
+        if (r == UfsOk) r = capacityCheck(&u);
         if (r == UfsOk) {
             online = 1;
             return EFI_SUCCESS;

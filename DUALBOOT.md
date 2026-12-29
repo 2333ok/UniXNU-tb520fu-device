@@ -785,3 +785,19 @@ python3 -B "$D/scripts/read-presec.py" after.bin "$B/B132-verified/check/host.tx
   - **全部 16 个原厂分区（`ent=32`、`esz=128`、`active=16`、`crc=0xd6208c1c`、`usable=0x6..0x03a107fa`）完整读出**，与 Android `/sys/block/sda`（`size=487079936` 512B 扇区 = `60884992 × 4096 B`、`sda1..sda16`：`proinfo`..`userdata`，`userdata` 起点 `0x005b21a8 = 5,972,392`）逐项吻合。
   - 现场照片 `build/B142/screen_d.jpg`（SHA-256 `b188f24eed30c034e167bb0cf07978efa8936f0667ec8786e1773eb0ab32147d`）与回读 `build/B142/after2.bin`（`256825` 字节，SHA-256 `4e5aa8606e750de528bd2227e222c010797583c7dc6c6e45c2a0a9b54fbb5596`，`offset=244345`、`crc_ok=0/3`、`status=0`，LPR2 多数恢复通过，`build/B142/report_d.txt`）逐字一致。
 - **边界**：纯源码 UEFI 只读访问 SM8650 UFS 4.0 LUN 0 已实机打通，无需加载 28 个闭源原厂 DXE 模块；当前实机磁盘为原厂 16 分区布局（尚未划分 `macos_esp`），零磁盘写入、无刷写、未推送。下一步将 `warm_gpt` 验证过的 SM8650 传输与 SMMU 逻辑整合为可发布 `EFI_BLOCK_IO_PROTOCOL` / `FAT` 只读分片驱动（支持多扇区读取、在 `ExitBootServices` 干净停机与 `ShengUfs` 无缝交接），并实现板级启动分流菜单原型。
+
+### B-143 · LapisWarm 实机规律同步与标准 SEC（ArmSmmuDetach=ON）实测通过（2026-12-29）
+
+将 B-140..B-142 在 `HA2437CC` 实机验证过的全部 SM8650 硬件规律同步至生产候选只读驱动 `LapisWarm`（`firmware/dualboot/{sm8650_clocks.h,sm8650_queue.h,ufs_io.h,sm8650_stream.h,sm8650_stream.cpp,sm8650_warm.c}`），并新增未修改原厂 `LanaiPkg` SEC（`ArmSmmuDetach` 默认开启）的 `--warm-std` 独立实机验证配置。
+
+- **LapisWarm 升级内容**：
+  1. `sm8650_clocks.h`：引入 B-139/B-142 严格时钟门控（`LAPIS_AHB_HWCG_OFF = 0x80000003u`）及四路时钟二次稳定性复读。
+  2. `sm8650_queue.h`：支持 ABL 移交时 `UTRLRSR=1`（`quiesceList` 先在绑定 SMMU 前清 `UTRLRSR` 暂停队列 -> `beginList` 清 `0x20` W1C 陈旧位 -> `endList` 在 `UTRLRSR=0` 下恢复原 `UTRLBA`）。
+  3. `ufs_io.h`：新增 `static inline` `submitNoData`、`ufsNop`、`ufsReadPowerMode` 及无数据写入的 W-LUN `0xD0` `START STOP UNIT`（`PC=1` ACTIVE）唤醒 `ufsWakeActive`。
+  4. `sm8650_stream.h` / `sm8650_stream.cpp`：升级至 4 页双根 L0/L1/L2/L3 SMMU 页表（仅映射 3 页私有 DMA 于 `1 GiB`）、活跃 bank ASID 冲突检查、兼容唯一 `SMR=0x80000060` 与已卸载 `SMR`（`VALID=0`）路径，以及 QHEE 安全的 `detach()`（不写 `CBAR.TYPE=0`，保持 VA64 Stage-1 旁路与 `CB70.SCTLR=0`）。
+  5. `sm8650_warm.c`：使用 7 页 `EfiReservedMemoryType`（4 页表 + 3 DMA）、动态 `CTR_EL0` 缓存行清洗、`quiesceList -> mapStream -> beginList -> ufsNop -> ufsWakeActive -> capacityCheck`，并在 `ExitBootServices` 与失败路径下干净停机。
+- **离线验证**：`build_sm8650_ufs.sh`（ASan/UBSan 队列/SMMU 单测，含 QHEE `CBAR.TYPE!=0` 守卫与 `SMR0=0x00000060 / S2CR0=0x00020000` 用例）与 `check_ufs_qemu.py`（AAVMF `LapisWarm.efi` + 4 KiB LUN 0 模拟盘、`READ CAPACITY(10)` 2 次、`READ(10)` 8131 次、零其他写命令、FAT32 挂载、菜单与接收器交接）以及 52 项 Python 单测全部通过。
+- **未修改原厂 SEC（`ArmSmmuDetach=ON`）实机验证（`--warm-std`）**：编译 `build/tb520fu-dev/B143-std`（epoch `0x82a22f8b`，FD SHA-256 `de87611df787934c1a14b5b220800d0edf834e98fa4dd4c1fdb10f40891cb55b`，符号表确认链接标准 `PlatformSecLib` 与 `ArmSmmuGr0Write`/`ArmSmmuCbWrite`），打包 `build/B143-std-final/B143-warm-std.img`（`1781760` 字节，SHA-256 `2c1c86c97bfaeea15ad544cfcf25a9d62c445653c0efa7a67b36b5ce17bb4bb3`），在 `HA2437CC`（`lapis`、B 槽）无损临时引导通过并自动返回 PixelOS `1795845872` B 槽（`boot_id` 由 `f98682a7-404b-411c-8432-8f583ec41c32` 变为 `b69da8d1-87d2-4994-bc80-1e7a4d65cba4`，Windows 临时副本已清理）：
+  - 回读 `build/B143/after.bin`（`389024` 字节，SHA-256 `9aaba2faece9808e79b238f0d674143b44116d6d3aa11f77b13ae84502d61cab`，`offset=376544`、`crc_ok=1/3`、`status=0`，存档于 `build/B143/report.txt`）：
+  - 证实原厂 `ArmSmmuDetach` 将 `SMR0` 清 `VALID=0`（`SMR0=0x00000060`、`S2CR0=0x00020000`、`CR0=0x00290406`），`warm_gpt` / `LapisWarm` 的空槽重绑定路径一次通过：**`WARM PASS stage=ok TD=OK slot=0 cb=70`**、`FSR=0x00000400`、`GFSR=0`、`PWR 0x33->0x11`、`CAP10 last=0x03a107ff blk=4096`、`PMBR=OK GPT1=OK ARR=OK GPT2=OK`，16 个原厂分区（`proinfo`..`userdata`）全部校验通过。
+- **意义与边界**：证实标准未修改 `LanaiPkg` SEC（无需保留 `--presec` 旁路补丁）+ `-D LAPIS_UFS_DIAGNOSTIC=1` / `LAPIS_EXCLUSIVE_WARM` 即可在 `HA2437CC` 实机无故障读写 UFS 4.0 LUN 0 并干净卸载恢复。零磁盘写入、无刷写、未推送。下一步进入 B-144：将 `LapisWarm` 接入板级双系统 FV 启动路径，并在实机无损验证 `LapisWarm`（或只读探测）到真实 macOS 27.3 `UniXNU` / `DarwinBoot` / XNU `ShengUfs` 的无缝 `ExitBootServices` 交接。
