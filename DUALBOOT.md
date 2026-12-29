@@ -393,7 +393,7 @@ flowchart TD
     H --> R[B-130 SEC 清理路径与诊断记录离线回放]
     R --> S[B-131 清理前采样与共享 CB 模拟通过]
     S --> T[B-132 EL1 和 EL2 独立诊断导出验证]
-    T --> U[B-133 独立板级诊断已打包 待实测]
+    T --> U[B-134 已实测 SID 0x60 路由到 CB0]
     U --> K[尚缺二次引导时的 CPU 页表与 DMA 归属证据]
     K --> I[获准后 验证板级只读 LU0 与独立 ESP]
     I --> J[另行授权后 验证安装和双系统启动]
@@ -623,7 +623,7 @@ python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
 - 合成 SID 0x60 与 0x1c03 共享 CB3。EL1、EL2 均输出三副本和 LPS1 STOP 后进入 WFI，超时由主机结束。串口各 12490 字节，轮次 79，解码均得 SHARED、一个同 CB 流且归到 XBL Display 候选。EL1 和主机输出 SHA-256 均为 b6ff75dd926d5383f1321d05c2f145390c6ff134d88eee3999a1b118dcd15610。EL2 保留实际模拟异常级，校验值随之改变。50 项 Python 双系统回归通过。
 - **真实板级边界**　虚拟 UART、RAM 和 WFI 只适合模拟。真实固件接入仍暂停。设备验证需要先核实板级接入时的异常级、当前页表和访问许可、可保留缓冲区以及不经过清理的安全返回条件。不得把 WFI 当作平板退出方案，不得将模拟许可直接移植或用旧诊断 FD 代替。没有生成可上机的镜像。
 
-### B-133 · 板级 SEC 只读路由诊断（2026-12-29，待实机）
+### B-133 · 板级 SEC 只读路由诊断（2026-12-29，实测见 B-134）
 
 本次允许真实 UEFI 接入。仅 `--presec` 使用独立的 Lanai/Mu SEC 构建副本，不改变默认固件、现有开发树或 B-121 原厂实验配置。镜像在 `build/B133-verified/B133-presec.img`，1,777,664 字节，SHA-256 为 `546eadbbabcd160fe21f232e481ea385bd531fc29841137399e7f18e3b040fa2`。仅供本机无损临时引导。禁止刷写，不含原厂 UFSDxe 或独占接管驱动。
 
@@ -651,3 +651,13 @@ python3 -B -m unittest discover -s "$t" -p 'test_dualboot*.py'
 - 50 项 Python 回归和旧诊断编译通过。QEMU virt 的 EL1、EL2 在模拟 RAM 上使用相同探测汇编，非对齐同步读异常恢复成功。AAVMF 用合成 HOB 验证截断、错误长度、ReadyToBoot、屏显、模拟 console 和报告 CRC。未在虚拟机执行整块联想固件。仿真 CB3 与 0x1c01 为测试值。
 - 实测前记录当前 boot_id 和 pstore 基线，确认设备身份、电量、槽状态及 Windows 副本 SHA。建议录像。识别 `TB520FU / PRE-SEC` 和 `Build e824aae2`。本构建标记用于筛选镜像，同一镜像多次启动仍须核对 boot_id 和日志来源。ROUTE_ONLY 为唯一翻译路由且未采 CB 控制寄存器。即使 peers 为零也不证明独占。NONE、MULTIPLE、GLOBAL_FAULT、DENIED、CHANGED、GEOMETRY 均需单独记录，不能作为接管依据。
 - 重启后保存原始二进制 console，单组记录用 `python3 -B work/tb520fu/scripts/read-presec.py /path/to/console.bin build/tb520fu-dev/B132-verified/check/host.txt --epoch 0xe824aae2`。多组记录先核实来源，不默认取最后一组。
+
+### B-134 · 首次实机捕获清理前路由（2026-12-29）
+
+使用 B-133 已核验镜像临时启动。设备为 lapis，B 槽成功，快照 none，电量 100%。用户拍到 PRE-SEC 屏显并用音量键暂停菜单。随后 PixelOS 1795845872 B 槽启动完成，boot_id 已改变，ADB 和 su 正常。倒计时自动返回未验证。无刷写、无独占接管。
+
+**照片直接证据**　Build e824aae2，EL1，SCTLR 30d01988，Reads ec（236 次），failed offset ffffffff，ROUTE_ONLY，CR 00290406，GFSR 0。唯一命中 slot 0，SMR 80000060，S2CR 00000000，CB0。display alias、peers、Lanai display peers 均为 0。两轮可见路由一致，当前没有其他有效翻译槽共用 CB0。没有读取 CB 寄存器，不能判断上下文是否启用、页表归属或在途 DMA。没有做 LU0 读盘测试。
+
+**推导**　ID0 低字节 6b 对应 107 个槽。按当前两轮扫描每轮 5 个全局读、107 个 SMR 读、每个有效槽一个 S2CR 读，反推每轮 6 个有效槽。ID1 60000047 对应 4 KiB 页、128 页全局区和 71 个 CB。按现有模型 CB0 从 0x15080000 开始，恰在 XBL IORT 的 [0x15000000,0x15080000) 之外。不能凭 SEC 的 2 MiB 静态描述符推定该页可访问。套用 B-130 选择模型，精确 0x60 不命中显示保留项，原清理路径会使该路由失效。本轮未执行清理，未证明清理就是未发现 LU0 的唯一原因。
+
+**留存缺口**　屏显 Console record skipped。返回后 console-ramoops-0 为 2097140 字节，等于 2 MiB 减 12 字节头部。未找到 LPR2 标记或可恢复组。与满环保护一致，未记录当时的 sig、start、size，无法唯一判定拒绝分支。屏显仅支持上述摘要，无法重建其余五个槽。后续优先补充屏显全部有效槽和留存拒绝原因，保持满环不覆盖。
