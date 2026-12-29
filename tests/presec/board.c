@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "presec_board.h"
+#include "sim_hci.h"
+int simUfs(uint32_t addr,uint32_t *v) { return fakeHci(addr,v); }
 #include "presec_epoch.h"
 uint32_t simPage[0x81000/4] __attribute__((aligned(4096)));
 extern int LapisLoad(const volatile uint32_t *,uint32_t *);
@@ -39,6 +41,13 @@ void run(void) {
                 h.record.ctl!=m || h.reads!=474) return;
         } else if (h.record.state!=PRE_ROUTE_ONLY || h.reads!=236) return;
     }
+    if (hciReads) return;
+    simPage[0x80000/4]=0xa9f00e0;
+    LapisBefore(&h);
+    if (h.el==1 && (h.ufs.point[0].state!=U_PENDING || h.ufs.point[1].state!=U_STOPPED ||
+                    h.ufs.changed!=(1u<<DB) || hciReads!=2)) return;
+    if (h.el==2 && hciReads) return;
+    text("HCI POLICY PASS\n");
     simPage[0x80000/4]=UINT32_MAX;
     LapisBefore(&h);
     if (h.el==1 && (h.failed!=0x80000 || h.reads!=237 ||

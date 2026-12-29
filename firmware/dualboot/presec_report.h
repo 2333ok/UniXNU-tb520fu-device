@@ -46,13 +46,13 @@ static const LapisHandoff *findSample(const void *list, UINTN bound) {
 }
 
 static int render(const LapisHandoff *h, volatile Console *c, unsigned capacity) {
-    logText("TB520FU / PRE-SEC   SID 0060   CB0 probe   /   Android menu in 8s\r\n");
+    logText("TB520FU / PRE-SEC   SID 0060   UFS HCI   /   Android menu in 8s\r\n");
     show("Build ",PRE_EPOCH);
     report.status=EFI_NOT_FOUND;
     if (!h) { logText("   NO HOB\r\n"); return 0; }
     const PreRecord *r=&h->record;
     report.status=EFI_COMPROMISED_DATA;
-    if (!pre_valid(r) || h->version!=1 || h->sum!=pre_meta(h) ||
+    if (!pre_valid(r) || h->version!=2 || h->ufs.sum!=crc((const uint8_t *)&h->ufs,sizeof(h->ufs)-4) || h->sum!=pre_meta(h) ||
         (r->epoch && r->epoch!=PRE_EPOCH)) {
         logText("   INVALID HOB\r\n");
         return 0;
@@ -86,14 +86,39 @@ static int render(const LapisHandoff *h, volatile Console *c, unsigned capacity)
             if (!(slot.smr>>31)) continue;
             char index[9]={0};
             hex8(index,i);
-            logText(printed++%(total<=16?1:4)?"   ":"\r\n");
+            logText(printed++%(total<=10?1:6)?" ":"\r\n");
             logText(index+6);
             show(" ",slot.smr); show(" ",slot.route);
         }
         report.status=EFI_SUCCESS;
     }
-    logText("\r\nDMA ownership unknown.");
+    static const char *const states[]={"SKIP","CLOCK","DENIED","INVALID","HCE_OFF",
+        "FATAL","MCQ","PENDING","RUNNING","STOPPED","NOT_READY","CHANGED"};
+    for (unsigned i=0;i<2;i++) {
+        const UfsPoint *p=&h->ufs.point[i];
+        const uint32_t *w=p->word;
+        logText(i?"\r\nHCI B ":"\r\nHCI A ");
+        logText(p->state<=U_CHANGE?states[p->state]:"BAD");
+        if (p->failed) show(" fail ",p->failed);
+        if (p->state==U_SKIP) continue;
+        show("\r\nGDSC ",w[GDSC]); show(" AXI ",w[AXI]); show(" AHB ",w[AHB]);
+        show(" AGGR ",w[AGGR]); show(" ICE ",w[ICE_CLK]);
+        if (w[CAP]==UINT32_MAX) continue;
+        show("\r\nCAP ",w[CAP]); show(" VER ",w[VER]); show(" HCE ",w[HCE]);
+        show(" HCS ",w[HCS]); show(" CFG ",w[CFG]);
+        show("\r\nIS ",w[IRQ]); show(" IE ",w[IE]); show(" DB ",w[DB]); show(" TM ",w[TM]);
+        show(" RUN ",w[RUN]); show(" TMR ",w[TMRUN]);
+    }
+    show("\r\nDelta ",h->ufs.changed);
+    logText("   DMA ownership unknown.\r\n");
     if (!pre_format(&envelope,r,PRE_EPOCH)) { logText(" FORMAT SKIP\r\n"); return 0; }
+    append(&envelope,"LAPIS HCI1 ");
+    const uint8_t *raw=(const uint8_t *)&h->ufs;
+    for (unsigned i=0;i<sizeof(h->ufs);i++) {
+        char digits[]={"0123456789abcdef"[raw[i]>>4],"0123456789abcdef"[raw[i]&15],0};
+        append(&envelope,digits);
+    }
+    append(&envelope,"\r\n");
     uint32_t sig=c->sig,start=c->start,n=c->size;
     show("\r\nConsole sig ",sig); show(" start ",start); show(" size ",n);
     show("\r\nFree ",n<=capacity?capacity-n:0); show(" need ",RECORD_TOTAL);

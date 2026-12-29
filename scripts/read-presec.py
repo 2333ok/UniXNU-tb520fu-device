@@ -72,7 +72,31 @@ def decode(data, all_slots=False):
     return rows, [(i, *slots[i], display(i)) for i in (slots if all_slots else hits + peers)]
 
 
-def extract(blob, epoch):
+def hci_report(data):
+    need(len(data) == 152 and zlib.crc32(data[:-4]) == int.from_bytes(data[-4:], 'little'),
+         'HCI CRC or size')
+    values = struct.unpack('<38I', data)
+    names = 'SKIP CLOCK DENIED INVALID HCE_OFF FATAL MCQ PENDING RUNNING STOPPED NOT_READY CHANGED'.split()
+    keys = 'gdsc axi ahb aggr ice cap ver hce hcs is ie cfg db tm run tmrun'.split()
+    rows = []
+    for label, base in [('A', 0), ('B', 18)]:
+        state, failed = values[base:base+2]
+        need(state < len(names), 'HCI state')
+        w = values[base+2:base+18]
+        if state in (7, 8, 9, 10):
+            need(not failed and w[7] & 1 and not w[9] & 0x71880 and
+                 not (w[5] & (1 << 30) and w[11] & 1), 'HCI mode')
+            expected = (7 if w[12] or w[13] else 8 if (w[14] | w[15]) & 1
+                        else 9 if w[8] & 15 == 15 else 10)
+            need(state == expected, 'HCI inconsistent queue')
+        raw = ' '.join(f'{k}={v:08x}' for k, v in zip(keys, w))
+        rows.append(f'HCI {label} {names[state]} failed={failed:x} {raw}')
+    delta = sum(1 << i for i in range(16) if values[i+2] != values[i+20])
+    need(values[36] == (delta if values[18] else 0), 'HCI delta')
+    return rows + [f'HCI delta={values[36]:04x}']
+
+
+def extract(blob, epoch, extra=None):
     need(0 < epoch <= 0xffffffff, 'invalid expected epoch')
     if len(blob) == 1096:
         data = blob
@@ -81,8 +105,12 @@ def extract(blob, epoch):
         groups = recover(blob)
         need(len(groups) == 1, 'ambiguous boot records')
         _, _, frame = groups[0]
-        match = re.fullmatch(rb'LAPIS PRESEC ([0-9a-f]{2192})\r\n', frame[31:])
+        match = re.fullmatch(rb'LAPIS PRESEC ([0-9a-f]{2192})\r\n(?:LAPIS HCI1 ([0-9a-f]{304})\r\n)?', frame[31:])
         need(frame[5] == 48 and match, 'bad wrapper')
+        if match[2]:
+            rows = hci_report(bytes.fromhex(match[2].decode('ascii')))
+            if extra is not None:
+                extra.extend(rows)
         data = bytes.fromhex(match[1].decode('ascii'))
         need(int(frame[14:30], 16) == struct.unpack_from('<I', data, 16)[0], 'status mismatch')
     need(struct.unpack_from('<I', data, 8)[0] == epoch, 'wrong capture epoch')
@@ -114,6 +142,10 @@ if __name__ == '__main__':
     try:
         need(args.record.is_file() and args.record.stat().st_size <= 2097152, 'record size')
         need(args.catalog.is_file() and args.catalog.stat().st_size <= 65536, 'catalog size')
-        print(report(extract(args.record.read_bytes(), args.epoch), args.catalog.read_text().splitlines(), args.all_slots))
+        extra = []
+        print(report(extract(args.record.read_bytes(), args.epoch, extra),
+                     args.catalog.read_text().splitlines(), args.all_slots))
+        for row in extra:
+            print(row)
     except (OSError, ValueError) as error:
         parser.error(str(error))

@@ -17,7 +17,7 @@ for name, digest in (
     if sha256((ref/name).read_bytes()).hexdigest() != digest:
         raise SystemExit('unexpected SEC input '+name)
 shutil.copytree(ref,dest)
-for name in ('presec.c','presec.h','presec_board.c','presec_board.h','diag_crc.h'):
+for name in ('presec.c','presec.h','presec_board.c','presec_board.h','presec_hci.h','diag_crc.h'):
     shutil.copyfile(fw/name,dest/name)
 shutil.copyfile('../presec_epoch.h',dest/'presec_epoch.h')
 shutil.copyfile(fw/'presec_load.inc',dest/'AArch64/presec_load.inc')

@@ -687,3 +687,28 @@ B-135 c0ffa428 临时引导，两次 fastboot 响应均 OKAY。EL1，CPU SCTLR 3
 | 05 | 80000480 | 5 | CRYPTO / qcedev |
 
 屏显 READY，sig 43474244，start=size=0x54390，剩余 0x1abc64，追加 0x30c0。返回后 console 长度 357456，记录起点及长度吻合。原始三份均未单独通过 CRC。相对恢复帧，排除副本标签后分别有 6、5、9 个字节不同。逐位多数恢复后 LPR2 与 LPS1 双重 CRC 均通过，原始照片与解码六槽一致。不能据此推断位差产生原因。PixelOS 1795845872 B 槽正常返回，boot_id 改变，ADB 和 root 正常，未独立确认菜单有无按键。无刷写、无独占。
+
+### B-137　SEC 清理前 UFS 时钟与队列双采样（2026-12-29，待上机）
+
+B-136 的六槽实测与旧日志复解一致。只有原有路由和 CB0 检查通过且 SCTLR 与 0x0a9f00e0 完全一致时才继续。M=0 仅说明此刻翻译关闭，无法证明 DMA 已停止或资源可交给 DXE。
+
+- 参考 [SM8650 GCC](https://github.com/torvalds/linux/blob/master/drivers/clk/qcom/gcc-sm8650.c) 与 [UFSHCI](https://github.com/torvalds/linux/blob/master/include/ufs/ufshci.h)。先查 0x177004 电源域和 AXI、AHB、AGGR 分支。分支低两位均零或 bit31 置位保守跳过 HCI。0x177074 是 ICE 时钟，原厂 UFSDxe 17f70–17f80 的读改写不能据此解释为启动 HCI。此处仅记录读值。
+- 两次连续采样，无等待。控制器 0x1d84000 查 CAP、VER、HCE，启用后看 HCS、IS、IE。MCQ 启用时不使用传统队列判据。传统模式记录两个 doorbell、两组 run/stop，末尾重读 HCE。PENDING 表示有未清请求，RUNNING 表示门铃为零但队列仍启用，STOPPED 仅表示当次门铃和运行位清零且 HCS 低四位置位。IE 不能证明繁忙。两个零样本不能排除瞬间传输、其他 DMA 或软件持有者。Delta 按寄存器索引标记差异，含未读哨兵变化。屏幕 Reads 沿用 SMMU 计数。
+- HOB v2，保留 LPS1，新增 152 字节 HCI1 和独立 CRC，仍使用 LPR2 三份留存。同步访问异常可返回 DENIED，无法排除异步 SError 或总线挂起。无时钟、控制器或 SMMU 写入，不取描述符地址，不发命令，不运行 UFSDxe。保持 Android 返回菜单。
+- 对照 SteamOS 链与本机原厂模块，复跑两棵 DTB 的四方法配置、失败重试、UFS_DRVR 递归锁和 MpCpu 回调模拟。IORT 26 节点 118 映射与 Android 候选指向 SID 0x60。25 模块仍仅为候选，Clock、SSR、HALIOMMU/IORT 初始化及 DXE 下 GCC、HCI、ICE 映射未证。即使读到 HCE=1 也不能直接复用队列。若 CLOCK 或 HCE_OFF，先核实启动阶段供电、时钟与复位依赖；若 PENDING、MCQ、状态变化或错误，继续阻止接管。
+
+工作区根目录复现，构建和打包需使用全新输出目录。
+
+~~~sh
+D=work/tb520fu
+B=build/tb520fu-dev
+python3 -B -m unittest discover -s "$D/tests" -p 'test_dualboot*.py'
+T=$PWD/$B/B125/tools/usr
+LD_LIBRARY_PATH=$T/lib/x86_64-linux-gnu QEMU_AARCH64=$T/bin/qemu-aarch64 bash "$D/tests/ufs_config/audit.sh" "$B/B137-audit"
+bash "$D/tests/build_diag_fd.sh" "$B/dual" "$B/B137-b" --presec "$PWD"
+bash "$D/tests/presec/board.sh" "$B/B137-b" "$B/B137-sim-final"
+bash "$D/tests/presec/pack.sh" "$B/B137-b" build/B137-final
+python3 -B "$D/scripts/read-presec.py" after.bin "$B/B132-verified/check/host.txt" --epoch 0x3f164768 --all-slots
+~~~
+
+51 项 Python 测试通过。主机 ASan/UBSan、EL1/EL2 同步异常恢复、AAVMF HOB/CRC 和满 128 槽通过。模拟 PENDING → STOPPED，Delta 0x1000。初版超行，已弃用，最终版超过十槽时每行六槽。FD 编译与回拆校验通过，FVMAIN 余 3440 字节。最终 build/B137-final/B137-presec.img 共 1777664 字节，SHA-256 460867fdbb209ed50901521654feef499bae0743b45a758a07caafde040d2093，FD b97ca81af80100a3392ed311bf81172964fb717e41a93d1c16ce65396bc4b0db。仅批准临时引导测试，未上机。

@@ -9,6 +9,8 @@ out=$(realpath -m "$2")
 [[ $out == "$PWD/build/tb520fu-dev/"* && ! -e $out ]] || exit 2
 mkdir "$out"
 tools=$PWD/build/B112/tools/usr
+gcc -std=c11 -Wall -Wextra -Werror -O1 -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all -I"$fw" "$dir/hci.c" -o "$out/hci"
+"$out/hci"
 flags=(-Oz -ffreestanding -mgeneral-regs-only -mstrict-align -fno-stack-protector -Wall -Wextra -Werror -I"$build" -I"$fw")
 clang-18 -target aarch64-none-elf "${flags[@]}" -DLAPIS_SIM_RAM -nostdlib -fuse-ld=lld-18 \
     -Wl,-T,"$dir/virt.ld" "$dir/vectors.S" "$dir/board.c" "$fw/presec_board.c" "$fw/presec.c" -o "$out/sec.elf"
@@ -20,6 +22,7 @@ for level in 1 2; do
         -cpu cortex-a72 -m 64 -nodefaults -display none -monitor none -serial stdio \
         -kernel "$out/sec.elf" > "$out/el$level.log" 2>"$out/el$level.err" || rc=$?
     [[ $rc == 124 ]]
+    grep -Fx 'HCI POLICY PASS' "$out/el$level.log"
     grep -Fx 'CB0 GATES PASS' "$out/el$level.log"
     grep -Fx 'SYNC ABORT RECOVERED' "$out/el$level.log"
     grep -Fx "EL$level ROUTE ONLY PASS" "$out/el$level.log"
@@ -40,7 +43,7 @@ timeout 22 "$tools/bin/qemu-system-aarch64" -M virt -cpu cortex-a72 -m 768 \
     -drive "file=$out/test.fat,if=none,id=h,format=raw,readonly=on" \
     -device virtio-blk-pci,drive=h,bootindex=1 > "$out/uefi.log" 2>"$out/uefi.err" || rc=$?
 [[ $rc == 124 ]]
-for marker in '128 SLOTS FULL PASS' '01 80001c01 00000003' 'READY' 'LAPIS PRESEC ROUTE_ONLY' 'Peers 00000001' 'Console record appended' 'LAPIS HOB CRC PASS'; do
+for marker in 'HCI A PENDING' 'HCI B STOPPED' 'Delta 00001000' '128 SLOTS FULL PASS' '01 80001c01 00000003' 'READY' 'LAPIS PRESEC ROUTE_ONLY' 'Peers 00000001' 'Console record appended' 'LAPIS HOB CRC PASS'; do
     grep -F "$marker" "$out/uefi.log"
 done
 # Host negative controls. Only replace CPU register acquisition, retain actual policy.

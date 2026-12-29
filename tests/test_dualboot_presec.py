@@ -21,6 +21,23 @@ def record(**changes):
 
 
 class TestPresec(unittest.TestCase):
+    def test_hci_export(self):
+        a = [7, 0, 0x80000000, 1, 1, 1, 0, 0, 0x400, 1, 15, 0, 0, 0xffffffff, 1, 0, 0, 0]
+        b = a.copy()
+        b[0], b[14] = 9, 0
+        raw = struct.pack('<37I', *a, *b, 1 << 12)
+        trace = raw + struct.pack('<I', zlib.crc32(raw))
+        text = b'LAPIS PRESEC ' + record().hex().encode() + b'\r\nLAPIS HCI1 ' + trace.hex().encode() + b'\r\n'
+        body = b'LPR2 0%08x%016x\n' % (len(text), 10) + text
+        frame = (body + b'%08x\n' % zlib.crc32(body)).ljust(4160)
+        blob = b''.join(frame[:4] + bytes([c]) + frame[5:] for c in b'ABC')
+        extra = []
+        self.assertEqual(extract(blob, 77, extra), record())
+        self.assertIn('PENDING', extra[0])
+        self.assertIn('STOPPED', extra[1])
+        with self.assertRaises(ValueError):
+            reader['hci_report'](trace[:-4] + bytes(4))
+
     def test_match(self):
         self.assertEqual(decode(record())[1], [(0, 96, 0, 0, 3, False)])
 

@@ -10,6 +10,15 @@ extern uint32_t simPage[];
 #define LAPIS_GR0 simPage
 #endif
 
+static int ufs_load(uint32_t address,uint32_t *value) {
+#ifdef LAPIS_SIM_RAM
+    extern int simUfs(uint32_t,uint32_t *);
+    return simUfs(address,value);
+#else
+    return LapisLoad((const volatile uint32_t *)(uintptr_t)address,value);
+#endif
+}
+
 static int sample(void *context, uint32_t off, uint32_t *value) {
     LapisHandoff *h=context;
     if (off&3 || !(off==0 || off==0x20 || off==0x24 || off==0x28 || off==0x48 ||
@@ -26,7 +35,7 @@ void LapisBefore(LapisHandoff *h) {
     el>>=2;
     if (el==1) __asm__ volatile("mrs %0, sctlr_el1":"=r"(ctl));
     if (el==2) __asm__ volatile("mrs %0, sctlr_el2":"=r"(ctl));
-    h->version=1;
+    h->version=2;
     h->el=(uint32_t)el;
     h->sctlr=(uint32_t)ctl;
     h->reads=0;
@@ -62,5 +71,7 @@ void LapisBefore(LapisHandoff *h) {
             r->checksum=crc((const uint8_t *)r,sizeof(*r)-4);
         }
     }
+    ufs_trace(&h->ufs,ufs_load,r->state==PRE_DISABLED && r->ctl==0x0a9f00e0);
+    h->ufs.sum=crc((const uint8_t *)&h->ufs,sizeof(h->ufs)-4);
     h->sum=pre_meta(h);
 }

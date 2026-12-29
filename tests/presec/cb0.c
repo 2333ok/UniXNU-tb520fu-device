@@ -3,6 +3,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include "presec_board.h"
+#include "sim_hci.h"
+int simUfs(uint32_t addr,uint32_t *v) { return fakeHci(addr,v); }
 uint32_t simPage[0x81000/4];
 static unsigned mode, reads;
 int LapisLoad(const volatile uint32_t *addr,uint32_t *value) {

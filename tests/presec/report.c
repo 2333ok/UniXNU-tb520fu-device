@@ -2,6 +2,7 @@
 // AAVMF only. Synthetic HOB and private console, with real ReadyToBoot event.
 #define LAPIS_PRESEC
 #include "diag_boot.c"
+#include "sim_hci.h"
 #ifdef LAPIS_BOARD_RAMOOPS
 #error VM must use private RAM
 #endif
@@ -40,7 +41,9 @@ EFI_STATUS EFIAPI test(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     PreInput input={simRead,NULL,PRE_EPOCH,1,PRE_GR0,4096};
     pre_capture(&h->record,&input);
     // Exercise maximum display density and a completely full ring.
-    h->version=1; h->el=1; h->reads=524; h->failed=UINT32_MAX;
+    hciReads=0; ufs_trace(&h->ufs,fakeHci,1);
+    h->ufs.sum=crc((const uint8_t *)&h->ufs,sizeof(h->ufs)-4);
+    h->version=2; h->el=1; h->reads=524; h->failed=UINT32_MAX;
     h->record.id0=(1u<<27)|128;
     for (unsigned i=2;i<128;i++) h->record.slot[i]=(PreSlot){0x80001000+i,4};
     h->record.checksum=digest(&h->record);
@@ -58,7 +61,9 @@ EFI_STATUS EFIAPI test(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     st->ConOut->OutputString(st->ConOut,L"128 SLOTS FULL PASS\r\n");
     report.used=0; envelope.used=0;
     pre_capture(&h->record,&input);
-    h->version=1; h->el=1; h->reads=18; h->failed=UINT32_MAX;
+    hciReads=0; ufs_trace(&h->ufs,fakeHci,1);
+    h->ufs.sum=crc((const uint8_t *)&h->ufs,sizeof(h->ufs)-4);
+    h->version=2; h->el=1; h->reads=18; h->failed=UINT32_MAX;
     h->sum=pre_meta(h);
     if (findSample(&fixture,sizeof(fixture)-1) || findSample(NULL,0) ||
         findSample(&fixture,sizeof(fixture))!=h) return EFI_ABORTED;
