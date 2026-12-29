@@ -389,8 +389,9 @@ flowchart TD
     D --> E[私有 InfoBlk 与服务模拟 B-123 至 B-125]
     E --> F[B-126 审计真实调用点]
     F --> G[B-127 主机模拟配置读取和电源通知通过]
-    G --> H[B-128 静态核对完成，运行时映射与 DMA 归属待证]
-    H --> I[获准后 验证板级只读 LU0 与独立 ESP]
+    G --> H[B-128 至 B-129 离线选树、映射与裁剪回放通过]
+    H --> K[尚缺二次引导时的 CPU 页表与 DMA 归属证据]
+    K --> I[获准后 验证板级只读 LU0 与独立 ESP]
     I --> J[另行授权后 验证安装和双系统启动]
 ```
 
@@ -518,3 +519,30 @@ fdtget -t s "$tree" "$client" DevObjectName
 fdtget -t x "$tree" "$sid" OutputBase "$sid" OutputReference "$smmu" phandle "$smmu" BaseAddress
 fdtget -t x inputs/tb520fu/device-dump/live.dtb /soc/ufshc@1d84000 iommus
 ```
+
+### B-129 · 离线 IORT、HWIO 与裁剪验证器（2026-12-29）
+
+只使用本地保存的原厂分区、Android 设备树和 B-121 构建目录。运行 Linux ELF 和 Python，不生成或执行 EFI。以下命令从工程根目录执行，输出目录必须是新路径。
+
+```bash
+T=$PWD/build/tb520fu-dev/B125/tools/usr
+LD_LIBRARY_PATH=$T/lib/x86_64-linux-gnu QEMU_AARCH64=$T/bin/qemu-aarch64 \
+  bash work/tb520fu/tests/ufs_config/audit.sh build/tb520fu-dev/B129-recheck
+python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
+```
+
+#### 原厂选树和路由
+
+- tests/ufs_config/iort.c 按本版固定布局验证 B-127 的两棵树。顺序正反均只选到偏移 0x13b30 的树，无合格树、重复候选、截断均拒绝。校验 26 个节点、118 条映射及 110 条 apps 引用。对同 SID、保守掩码别名、错误引用、映射数、缓存属性等 11 种变异逐项拒绝。掩码推断仅用于保守排除，未证明固件解释高半字的方式。
+- 重算 live.dtb 中 89 项 apps 直接引用和 4 个 PCI 输出范围。注入 UFS 非零掩码和 PCI 输出冲突，均被拒绝。复用 tests/ufs_diag.c 的合成寄存器用例覆盖共享 CB、多重命中、翻转与忙队列等状态，未使用设备 MMIO。
+- 当前 Mu 66421cb 的 QcomPkg/Drivers/IortDtDxe/IortDtDxe.c 对首个头部有效的 FDT 调用 ModifyDtIort，尝试将 UFS CacheCoherency 改为 1 并返回。原厂存档值为 0。SteamOS 872db5c 在 DXE.inc 列出该驱动，未据此推定它一定在 HALIOMMU 之前运行。B-121 拒绝包含该模块，本验证器不改原始属性。分区内候选顺序不能当成运行时 XBL_DT 的内存顺序。
+
+#### 编译产物和服务依赖
+
+- tests/lapis_ufs_audit.py 复用 stock_fv.py 的固定输入及分发检查，读取已打包的 DALSys 数据，核对 26 个子区、父区、终止符和属性目录。静态 AlwaysMap=1。14 项 XBL 寄存器区间与 48 项 SEC/FD 表对应项匹配。SMMU 在表内，HCI、ICE 和 GCC 页无静态覆盖。对已发布但未完成 IORT 初始化、仅有预设地址、覆盖差一个字节等用例均保留阻断。即使合成表完整也不授予 DMA 所有权。
+- 28、27、25、22 项四种原厂模块组合仅做内存回放。新增八条已审计的 UFSDxe 查找关系，核对指定提供者的 GUID 位置及前序关系，另测三条 DEPEX 删除反例。检查能抓住删除指定提供者或顺序错误，不能捕获所有间接调用。25 项仍是整盘探测候选，22 项仍缺异步依赖证据。
+- 原厂完整卷中 GlinkDxe（7942a7eb-b7d5-4e2e-b908-831e4de55b58）在 0xd068 引用 3bfcf64d-00cd-41cb-bea5-a76c3a243ded，0x152c–0x1550 存在安装路径。SteamOS APRIORI 第 41 行 UFSDxe、第 51 行 GlinkDxe。后者不在 B-121 前缀，不能假定 Clock 的 QDSS 或 SSR 早期请求会成功，也不能靠保留 SSR 来提供 GLINK。未调整调度顺序。
+
+#### 结果与边界
+
+x86-64 ASan/UBSan 与 ARM64 Linux QEMU user 的配置、IORT、模拟诊断三组输出分别一致。Python 双系统回归 38 项通过。static.log 最后一行的 Runtime blocked 是预期结果。复查 B-117 的 report.bin 为 MMIO SKIP，尚无该次二次引导的活跃页表、SMR/S2CR/CB 共享关系和在途 DMA 证据。不能把离线通过解释为可安全挂接 UFS。保留 B-121 的不引导限制。
