@@ -107,8 +107,16 @@ static int fits(const LapisEsp *d, uint64_t start, uint64_t blocks) {
     return start < d->count && blocks <= d->count-start;
 }
 
-// Accept a single, terminal UFS messaging node. No HD, USB or multi-instance paths.
+#ifndef LAPIS_EXCLUSIVE_WARM
+// QcomPkg.dec gEfiUfsLU0Guid, also present in the lapis stock UFSDxe.
+// Only a *standalone* hardware vendor node, never a prefix of an HD/USB path.
+static const uint8_t qcom_lu0[] = {
+    1,4,20,0,0xc1,0x45,0x08,0x86,0x09,0xbe,0x55,0x43,
+    0x8b,0xc1,0x30,0xd6,0x4f,0xf8,0xe6,0x3a,127,255,4,0
+};
 static int lun0(const uint8_t *p, unsigned limit) {
+    if (limit >= sizeof(qcom_lu0) && same(p,qcom_lu0,4) &&
+        same(p+4,qcom_lu0+4,16) && same(p+20,qcom_lu0+20,4)) return 1;
     while (limit >= 4) {
         unsigned len = p[2] + (p[3]<<8);
         if (len < 4 || len > limit) return 0;
@@ -121,3 +129,4 @@ static int lun0(const uint8_t *p, unsigned limit) {
     }
     return 0;
 }
+#endif

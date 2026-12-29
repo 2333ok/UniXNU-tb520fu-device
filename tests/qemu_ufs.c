@@ -5,26 +5,28 @@
 #include <Protocol/DevicePath.h>
 #include <Protocol/PartitionInfo.h>
 #include "driver_bytes.h"
+#ifdef TEST_WARM_GATE
+#include "warm_bytes.h"
+#endif
+#include "../firmware/dualboot/ufs_io.h"
 #include <Protocol/PciIo.h>
 
 enum { BLOCK = 4096, LAST = 60884991 };
 static EFI_GUID bio = EFI_BLOCK_IO_PROTOCOL_GUID, dp = EFI_DEVICE_PATH_PROTOCOL_GUID;
 static EFI_GUID part = EFI_PARTITION_INFO_PROTOCOL_GUID;
 static UINT8 bounce[BLOCK];
-static int attention;
-
-static void copy(UINT8 *dst, const void *src, UINTN n) {
-    const UINT8 *p = src;
-    while (n--) *dst++ = *p++;
-}
-
-
 static EFI_BOOT_SERVICES *bs;
 static EFI_SYSTEM_TABLE *sys;
 static EFI_PCI_IO_PROTOCOL *pci;
 static EFI_PHYSICAL_ADDRESS dma;
 static EFI_GUID pciId = EFI_PCI_IO_PROTOCOL_GUID;
-static UINT8 ufsPath[] = {3,MSG_UFS_DP,6,0,0,0,127,255,4,0};
+static UINT8 ufsPath[] = {1,4,20,0,0xc1,0x45,0x08,0x86,9,0xbe,0x55,0x43,
+    0x8b,0xc1,0x30,0xd6,0x4f,0xf8,0xe6,0x3a,127,255,4,0};
+
+static void copy(UINT8 *dst, const void *src, UINTN n) {
+    const UINT8 *p = src;
+    while (n--) *dst++ = *p++;
+}
 
 static void say(CHAR16 *s) {
     sys->ConOut->OutputString(sys->ConOut,s);
@@ -63,47 +65,25 @@ static int init(void) {
         reg(0x20,1024) && poll(0x30,1,1) && reg(0x50,dma) && reg(0x54,dma>>32) && reg(0x60,1);
 }
 
-static void be32(UINT8 *p, UINT32 v) {
-    for (int i = 3; i >= 0; i--,v >>= 8) p[i] = v;
+static int getReg(UINT32 off, UINT32 *v) {
+    return !EFI_ERROR(pci->Mem.Read(pci,EfiPciIoWidthUint32,0,off,1,v));
 }
 
-// READ CAPACITY(10) or one READ(10). No arbitrary CDBs.
-static int scsi(int capacity, UINT32 lba, void *dst) {
-    UINT32 *t = (void *)dma, *c = t+1024;
-    UINT8 *q = (void *)c, *r = q+128;
-    UINTN data = dma+8192, len = capacity ? 8 : BLOCK;
-    for (int i = 0; i < 2048; i++) t[i] = 0;
-    t[0] = 0x15000000;
-    t[2] = 15;
-    t[4] = (UINTN)c;
-    t[5] = (UINTN)c >> 32;
-    t[6] = (32<<16)|16;
-    t[7] = (64<<16)|1;
-    c[64] = data;
-    c[65] = data>>32;
-    c[67] = len-1;
-    q[0] = 1;
-    q[1] = 0x40;
-    be32(q+12,len);
-    q[16] = capacity ? 0x25 : 0x28;
-    if (!capacity) {
-        be32(q+18,lba);
-        q[24] = 1;
-    }
+static void barrier(int before) {
     __asm__ volatile("dsb sy" ::: "memory");
-    if (!reg(0x58,1) || !poll(0x58,1,0)) return 0;
-    __asm__ volatile("dsb sy" ::: "memory");
-    attention = r[7] == 2 && (r[36]&15) == 6;
-    if ((t[2]&255) || r[0] != 0x21 || r[2] || r[3] || r[6] || r[7] || r[12] || r[13] || r[14] || r[15]) return 0;
-    copy(dst,(void *)data,len);
-    return 1;
+    // QEMU 8.2 writes the sense segment length as host LE (14 00 for 20 bytes).
+    UINT8 *r = (UINT8 *)dma+4224;
+    if (!before && (r[10] == 20 || r[10] == 2) && !r[11]) { r[11] = r[10]; r[10] = 0; }
 }
+
+static void stall(unsigned us) { bs->Stall(us); }
+static UfsQueue queue = {.get=getReg,.put=reg,.sync=barrier,.delay=stall};
 
 static EFI_STATUS EFIAPI fetch(EFI_BLOCK_IO_PROTOCOL *io, UINT32 mid, EFI_LBA lba,
                                 UINTN bytes, VOID *dst) {
     (void)io;
     if (mid || bytes != BLOCK || lba > LAST || !dst || ((UINTN)dst % BLOCK)) return EFI_INVALID_PARAMETER;
-    return scsi(0,lba,dst) ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+    return transfer(&queue,0,lba,dst) == UfsOk ? EFI_SUCCESS : EFI_DEVICE_ERROR;
 }
 
 static EFI_BLOCK_IO_MEDIA raw = {.MediaPresent=TRUE,.ReadOnly=TRUE,.BlockSize=BLOCK,.LastBlock=LAST};
@@ -121,14 +101,16 @@ static EFI_STATUS load(EFI_HANDLE image) {
 
 static void test(EFI_HANDLE image) {
     EFI_HANDLE h = NULL, child;
-    UINT8 actual[8], expected[8];
     if (load(image) != EFI_NOT_FOUND) { say(L"Unexpected provider\r\n"); return; }
+#ifdef TEST_WARM_GATE
+    if (EFI_ERROR(bs->LoadImage(FALSE,image,NULL,LapisWarm_efi,LapisWarm_efi_len,&child)) ||
+        bs->StartImage(child,NULL,NULL) != EFI_ACCESS_DENIED) return;
+    say(L"LAPIS WARM GUARD PASS\r\n");
+#endif
     if (!init()) { say(L"UFS init failed\r\n"); return; }
-    be32(expected,LAST);
-    be32(expected+4,BLOCK);
-    if (!scsi(1,0,actual) && !(attention && scsi(1,0,actual))) { say(L"CDB failed\r\n"); return; }
-    for (int i = 0; i < 8; i++)
-        if (actual[i] != expected[i]) { say(L"Capacity failed\r\n"); return; }
+    queue.cpu = (void *)dma;
+    queue.bus = dma;
+    if (capacityCheck(&queue) != UfsOk) { say(L"Capacity failed\r\n"); return; }
     say(L"LAPIS UFS LUN0 4096 PASS\r\n");
     EFI_HANDLE second = NULL;
     static UINT8 other[] = {1,1,6,0,0,1,3,MSG_UFS_DP,6,0,0,0,127,255,4,0};

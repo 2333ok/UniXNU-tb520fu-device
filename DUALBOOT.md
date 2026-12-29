@@ -104,3 +104,37 @@ python3 -B "$D/tests/check_ufs_qemu.py" "$T" build/menu-lab/probe/menu.sim
 ```
 
 主机 ASan/UBSan 测试直接使用规划器输出，覆盖原始布局、两种容量、逐块读取失败、表损坏、CRC 正确但语义异常、路径及边界。虚拟机用只读 virtio 小盘启动 Probe.efi，独立的 QEMU PCI UFS 控制器承载只读 menu.sim。仅测试程序包含 PCI、控制器寄存器和 DMA 操作，按 AAVMF virt 的一致性及恒等映射假设运行。它将编译出的 LapisUfs.efi 原样交给 LoadImage 和 StartImage，并检查无提供者、多候选、介质变化、重复加载、越界和写保护。通过切片的设备路径加载 EFI/BOOT/BOOTAA64.EFI，再选择 macOS，由 B-112 接收器校验。检查 ufs.log 和 scsi.log，仅允许 LUN 0 的 READ CAPACITY(10) 和 READ(10)。测试不执行 XNU。
+
+## B-114　SM8650 固件接口与独占热接管原型
+
+本阶段只使用保存的 ELF、DTB 和模拟盘。两条路径分别编译，均未加入默认固件。B-113 的菜单和 GPT 条件不变。
+
+### 优先使用已有的固件块设备
+
+保存的 UFSDxe 原始 PE 哈希与 [SteamOS 的输入记录](https://github.com/wnduddld0513/SteamOS-ARM-Port-TB520FU/blob/872db5c/external-and-mods/tb520fu/uefi/patches/ufs-device-wakeup.json) 一致。PE 内有高通 LU0/LU1 GUID 表和硬件厂商节点模板。结合 uefi-sheng 的 QcomPkg.dec，LapisUfs.efi 新增精确匹配单个 gEfiUfsLU0Guid 硬件厂商节点和 End 节点，保留标准 UFS 路径。仍然拒绝分区句柄、多候选和不符的介质几何。静态证据无法证明真机安装的具体路径，必须另行枚举核对。没有执行、修改或打包原厂 PE。
+
+### 可选的独占传输层
+
+- LapisWarm.efi 供未来板级加载器显式调用。要求无任何 Block I/O 提供者、平台确保独占 HCI 和空闲上下文、恒等映射 RAM、设备属性 MMIO、持续供时钟，并传入含 NUL 的 ASCII LoadOptions `lapis-sm8650-exclusive-warm-v1`。该字符串仅声明交接条件，不能验证硬件所有权。当前加载器未接入，不能直接上板。
+- `LAPIS_EXCLUSIVE_WARM` 仅在独立测试编译打开。MemoryMapLib 增加 GCC 的 0x177000 单页及 HCI 0x1d84000 长 0x3000，沿用 SMMU 0x15000000。对照 [Linux gcc-sm8650.c](https://github.com/torvalds/linux/blob/v6.15/drivers/clk/qcom/gcc-sm8650.c) 只读检查 GDSC 和三条时钟分支。需要链路已就绪、传统队列已停、无中断使能、无待处理请求或致命错误。拒绝活动 MCQ，不做 PHY、复位和冷启动。
+- 参考 [OnePlus Transport.c 和 Stream.cpp](https://github.com/yzddmr6/onepluspad-2pro-macos/tree/c5dee36fa8637bc6b558168fc0609f5ae8750547/firmware/ufs-loader)，复用 ShengUfs d9cdb02 的 SmmuTakeover.h。只接受 36 位输入、未分配 SID 0x60 和空闲最高上下文。六页保留内存中三页建表，仅另外三页映射到 IOVA 0x40000000，分别供请求列表、命令及数据。拒绝占用中的映射。退出或失败时尝试停队列、恢复列表基址、撤销流和同步 TLB。无法确认停机时保留内存，不复用描述符。正常退出仍保留这六页，真实 XNU 交接有待验证。
+- 只读指介质命令仅允许 READ CAPACITY(10) 与 READ(10)。独占路径会配置 HCI 队列和 SMMU 寄存器。Unit Attention 仅重试一次，超时后停止提交。SteamOS 曾在设备 WLUN 0xD0 的 02/04/02 处断言。此处不主动访问 WLUN，若 LUN 0 容量查询返回同样的 sense，则返回 EFI_NOT_READY，不发 START STOP UNIT。原厂驱动在发布协议前的断言不由此修复。
+
+### 主机复现
+
+使用已准备的工具链、SteamOS 872db5c、对应本地备份及 B-112 接收器模拟盘。下列路径相对工程根目录。
+
+```bash
+D=work/tb520fu
+T=build/B114
+F=build/tb520fu-main
+python3 -B "$D/tests/check_lapis_stock_ufs.py" repos/SteamOS-ARM-Port-TB520FU \
+  inputs/tb520fu/partitions/uefi_b.img inputs/tb520fu/device-dump/live.dtb
+bash "$D/tests/build_sm8650_ufs.sh" "$F/feeds/mu_basecore-8f10084c/MdePkg/Include" "$T" \
+  "$F/feeds/ShengUfs-db0d9b56" "$F/uefi-sheng/Silicon/Silicium/SiliciumPkg/Include"
+python3 -B "$D/tests/check_ufs_qemu.py" "$T" build/B112/probe/menu.sim \
+  --qemu build/B112/tools/usr/bin/qemu-system-aarch64 \
+  --bios build/B112/tools/usr/share/AAVMF/AAVMF_CODE.fd
+```
+
+ASan/UBSan 主机测试模拟 SM8650 时钟、队列、SMMU 寄存器、响应异常和超时。虚拟机执行 LapisWarm 的拒绝接管检查，用 QEMU PCI UFS 和共用 ufs_io.h 发出读命令，通过模拟高通 LU0 路径运行 LapisUfs 并验证菜单交接。QEMU 8.2 返回的 sense 段长度字节序在 tests/qemu_ufs.c 单独适配。虚拟机未执行 SM8650 MMIO 或验证真实 DMA、功耗状态、Android 与 macOS 切换。

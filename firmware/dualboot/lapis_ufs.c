@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Optional boot service driver, after the platform UFS provider. Never binds PCI.
+// Optional ESP driver. The two storage backends are mutually exclusive at build time.
 #include <Uefi.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
@@ -11,7 +11,9 @@ static EFI_GUID part = EFI_PARTITION_INFO_PROTOCOL_GUID;
 static EFI_BLOCK_IO_PROTOCOL *disk;
 static UINT32 id;
 static LapisEsp slice;
+#ifndef LAPIS_EXCLUSIVE_WARM
 static UINT8 bounce[BLOCK] __attribute__((aligned(BLOCK)));
+#endif
 static EFI_PARTITION_INFO_PROTOCOL info;
 static EFI_HANDLE handle;
 static EFI_BLOCK_IO_MEDIA media = {
@@ -38,18 +40,29 @@ static void copy(void *dst, const void *src, UINTN n) {
     while (n--) *d++ = *s++;
 }
 
+#ifndef LAPIS_EXCLUSIVE_WARM
 static int suitable(EFI_BLOCK_IO_MEDIA *m) {
     return m && m->MediaPresent && !m->LogicalPartition && !m->RemovableMedia &&
         m->BlockSize == BLOCK && m->LastBlock == LAST && m->IoAlign <= BLOCK &&
         !(m->IoAlign & (m->IoAlign-1));
 }
 
+#else
+extern int warmRead(UINT32 lba, VOID *dst);
+extern EFI_STATUS warmStart(EFI_HANDLE image, EFI_BOOT_SERVICES *bs);
+extern EFI_STATUS warmAbort(void);
+#endif
+
 static int sector(uint32_t lba, void *dest) {
+#ifdef LAPIS_EXCLUSIVE_WARM
+    return lba <= LAST && warmRead(lba,dest);
+#else
     if (lba > LAST || !suitable(disk->Media) || id != disk->Media->MediaId ||
         EFI_ERROR(disk->ReadBlocks(disk,id,lba,BLOCK,bounce)) ||
         !suitable(disk->Media) || id != disk->Media->MediaId) return 0;
     copy(dest,bounce,BLOCK);
     return 1;
+#endif
 }
 
 static EFI_STATUS EFIAPI noReset(EFI_BLOCK_IO_PROTOCOL *io, BOOLEAN extended) {
@@ -59,7 +72,7 @@ static EFI_STATUS EFIAPI noReset(EFI_BLOCK_IO_PROTOCOL *io, BOOLEAN extended) {
 
 static EFI_STATUS EFIAPI readSlice(EFI_BLOCK_IO_PROTOCOL *io, UINT32 mid, EFI_LBA lba,
                                     UINTN bytes, VOID *buf) {
-    if (io->Media->MediaId != mid || disk->Media->MediaId != id) return EFI_MEDIA_CHANGED;
+    if (io->Media->MediaId != mid || (disk && disk->Media->MediaId != id)) return EFI_MEDIA_CHANGED;
     if (bytes % BLOCK) return EFI_BAD_BUFFER_SIZE;
     if (!bytes) return EFI_SUCCESS;
     if (!buf || !fits(&slice,lba,bytes/BLOCK)) return EFI_INVALID_PARAMETER;
@@ -86,9 +99,16 @@ EFI_STATUS EFIAPI entry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     EFI_BOOT_SERVICES *bs = st->BootServices;
     EFI_HANDLE *list;
     UINTN n;
-    EFI_DEVICE_PATH_PROTOCOL *p;
     if (handle) return EFI_ALREADY_STARTED;
     EFI_STATUS s = bs->LocateHandleBuffer(ByProtocol,&bio,NULL,&n,&list);
+#ifdef LAPIS_EXCLUSIVE_WARM
+    // Exclusive mode must run before any disk provider, even an unknown path.
+    if (!EFI_ERROR(s)) { bs->FreePool(list); return EFI_ACCESS_DENIED; }
+    if (s != EFI_NOT_FOUND) return s;
+    s = warmStart(image,bs);
+    if (EFI_ERROR(s)) return s;
+#else
+    EFI_DEVICE_PATH_PROTOCOL *p;
     if (EFI_ERROR(s)) return s;
     disk = NULL;
     for (UINTN i = 0; i < n; i++) {
@@ -111,7 +131,13 @@ EFI_STATUS EFIAPI entry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     if (EFI_ERROR(s)) return s;
     if (!disk) return EFI_NOT_FOUND;
     id = disk->Media->MediaId;
-    if (!discover(&slice,sector)) return EFI_VOLUME_CORRUPTED;
+#endif
+    if (!discover(&slice,sector)) {
+#ifdef LAPIS_EXCLUSIVE_WARM
+        if (EFI_ERROR(warmAbort())) return EFI_DEVICE_ERROR;
+#endif
+        return EFI_VOLUME_CORRUPTED;
+    }
     info.Revision = EFI_PARTITION_INFO_PROTOCOL_REVISION;
     info.Type = PARTITION_TYPE_GPT;
     info.System = 1;
@@ -122,7 +148,12 @@ EFI_STATUS EFIAPI entry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     media.LastBlock = slice.count-1;
     media.MediaId = id;
     s = bs->InstallMultipleProtocolInterfaces(&handle,&dp,&path,&part,&info,&bio,&ro,NULL);
-    if (EFI_ERROR(s)) return s;
+    if (EFI_ERROR(s)) {
+#ifdef LAPIS_EXCLUSIVE_WARM
+        if (EFI_ERROR(warmAbort())) return EFI_DEVICE_ERROR;
+#endif
+        return s;
+    }
     // Remain resident once callbacks are visible, including if FAT is not loaded yet.
     bs->ConnectController(handle,NULL,NULL,TRUE);
     return EFI_SUCCESS;

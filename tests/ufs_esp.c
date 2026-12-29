@@ -102,6 +102,15 @@ static void layout(void) {
 
 int main(void) {
     assert(crc((const uint8_t *)"123456789",9) == 0xcbf43926);
+    uint8_t vendor[sizeof(qcom_lu0)];
+    memcpy(vendor,qcom_lu0,sizeof(vendor));
+    assert(lun0(vendor,sizeof(vendor)));
+    for (unsigned i = 0; i < sizeof(vendor); i++) {
+        assert(!lun0(vendor,i));
+        vendor[i] ^= 1;
+        assert(!lun0(vendor,sizeof(vendor)));
+        vendor[i] ^= 1;
+    }
     uint8_t p[] = {1,1,6,0,0,0,3,25,6,0,0,0,127,255,4,0};
     assert(lun0(p,sizeof(p)));
     for (unsigned i = 0; i < sizeof(p); i++) assert(!lun0(p,i));
