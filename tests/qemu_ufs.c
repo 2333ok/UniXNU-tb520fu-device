@@ -158,6 +158,41 @@ static int checkDiag(EFI_HANDLE image) {
 #define checkDiag(image) 1
 #endif
 
+#ifdef TEST_REPORT
+#include "report_bytes.h"
+#include <Guid/EventGroup.h>
+#include "../firmware/dualboot/diag_log.h"
+static void EFIAPI noop(EFI_EVENT e, VOID *arg) { (void)e; (void)arg; }
+static int bootReport(EFI_HANDLE image) {
+    EFI_HANDLE driver;
+    EFI_EVENT trigger;
+    EFI_GUID ready=EFI_EVENT_GROUP_READY_TO_BOOT, id=REPORT_GUID;
+    if (EFI_ERROR(bs->LoadImage(FALSE,image,NULL,LapisVmReport_efi,LapisVmReport_efi_len,&driver)) ||
+        EFI_ERROR(bs->StartImage(driver,NULL,NULL)) ||
+        EFI_ERROR(bs->CreateEventEx(EVT_NOTIFY_SIGNAL,TPL_CALLBACK,noop,NULL,&ready,&trigger))) return 0;
+    if (EFI_ERROR(bs->SignalEvent(trigger)) || EFI_ERROR(bs->SignalEvent(trigger))) return 0;
+    bs->CloseEvent(trigger);
+    for (UINTN i=0;i<sys->NumberOfTableEntries;i++) {
+        EFI_CONFIGURATION_TABLE *t=sys->ConfigurationTable+i;
+        unsigned j=0;
+        while (j<16 && ((UINT8 *)&id)[j]==((UINT8 *)&t->VendorGuid)[j]) j++;
+        if (j!=16) continue;
+        DiagReport *r=t->VendorTable;
+        UINT32 crc;
+        if (r->magic!=REPORT_MAGIC || r->used>=4096 || r->truncated ||
+            EFI_ERROR(bs->CalculateCrc32(r->text,r->used,&crc)) || crc!=r->checksum) return 0;
+#ifdef REPORT_MISSING
+        if (r->status!=EFI_NOT_FOUND) return 0;
+#else
+        if (r->status!=EFI_SUCCESS) return 0;
+#endif
+        say(L"LAPIS REPORT CRC PASS\r\n");
+        return 1;
+    }
+    return 0;
+}
+#endif
+
 static void test(EFI_HANDLE image) {
     EFI_HANDLE h = NULL, child;
     if (load(image) != EFI_NOT_FOUND) { say(L"Unexpected provider\r\n"); return; }
@@ -167,6 +202,9 @@ static void test(EFI_HANDLE image) {
     say(L"LAPIS WARM GUARD PASS\r\n");
 #endif
     if (!diagnose(image,EFI_NOT_FOUND,0)) return;
+#if defined(TEST_REPORT) && defined(REPORT_MISSING)
+    if (!bootReport(image)) return;
+#endif
     if (!init()) { say(L"UFS init failed\r\n"); return; }
     queue.cpu = (void *)dma;
     queue.bus = dma;
@@ -175,6 +213,10 @@ static void test(EFI_HANDLE image) {
     EFI_HANDLE second = NULL;
     static UINT8 other[] = {1,1,6,0,0,1,3,MSG_UFS_DP,6,0,0,0,127,255,4,0};
     if (EFI_ERROR(bs->InstallMultipleProtocolInterfaces(&h,&dp,ufsPath,&bio,&source,NULL))) return;
+#if defined(TEST_REPORT) && !defined(REPORT_MISSING)
+    raw.IoAlign = BLOCK;
+    if (!bootReport(image)) return;
+#endif
     raw.RemovableMedia = TRUE;
     if (load(image) != EFI_NOT_FOUND) return;
     raw.RemovableMedia = FALSE;

@@ -168,3 +168,23 @@ python3 -B "$D/tests/check_ufs_qemu.py" "$T" build/B112/probe/menu.sim --diag-te
 ```
 
 ASan/UBSan 用模拟寄存器验证控制器与 SMMU。AAVMF 加载实际 LapisDiag.efi，覆盖无候选、对齐超限、重复候选、读取失败、介质变化、坏 GPT、成功读取七种情况。MOCK FV 范围内的 LoadedImage 是测试夹具，未执行联想 PE，读取失败、介质变化和坏 GPT 由测试回调注入。七轮均跳过物理 MMIO。唯一成功读来自 QEMU PCI UFS 的 LBA 1。后续菜单和接收器由 Probe.efi 启动，不能将整段 scsi.log 的读取次数计为诊断开销。
+
+## B-116　板级启动诊断、屏显和留存
+
+独立 DEBUG 固件使用 LAPIS_BOOT_REPORT 构建选项。默认 FDF 未定义该选项，不放入驱动。仅专用构建目录提供 LapisReport.efi 和 TRUE/END 依赖。DXE 注册首次 ReadyToBoot 回调，立即注销事件，调用 B-115 同源诊断，输出后停留约 8 秒，回到原 BDS 启动流程。结果异常或没有匹配整盘都不修改 BootOrder、不请求复位。无输出通道时跳过等待。该固件不包含 LapisWarm，不启用寄存器采样，不添加联想 UFSDxe。READ SKIP 仅表示本次未读取，不足以判断硬件故障。
+
+- 输出走 ConOut 和 GOP Blt。参考 OnePlus UniXNULaunchDxe 复用 Mu GraphicsConsole 的 LaffStd 8×19 字形。无需调用 SetMode，按当前分辨率缩放。在 2944×1840 下使用三倍字形。屏幕放不下的部分以留存报告为准。
+- 本次启动通过 EFI 配置表 f0676224-c451-4934-a8ba-339384c19750 发布驱动内的 DiagReport，供 ExitBootServices 前读取。检查 magic、used、truncated、status 以及 text 前 used 字节 CRC32，格式见 firmware/dualboot/diag_log.h。只在本次启动有效。
+- 参考 SteamOS RamoopsLog.c 及保存的 live.dtb。板级版本向 0xa2000000 开始的 2 MiB ramoops 控制台追加结果，后半 2 MiB pmsg 不动。仅接受空头或签名正确、未环绕且剩余空间足够的线性记录。失败显示 Console record skipped。诊断不清空旧记录，不写 UFS、ESP 或 NVRAM。若 RAM 在重启中保留且后续 Linux 开启 pstore，可在 console-ramoops 日志中查找 TB520FU 和 LAPIS RESULT。掉电、重启清内存或后续系统覆盖均可能丢失记录。虚拟机使用独立模拟缓冲区。
+- 模拟验证分两层。构建脚本解压实际板级 FD 并核对驱动 GUID、类型、依赖和 PE。AAVMF 用测试驱动触发两次 ReadyToBoot，检查只输出一次、CRC、显示停留、截图和菜单交接。无候选测试在模拟 UFS 注册前触发，之后提供模拟盘以验证后续菜单。未在 QEMU 启动高通 FD。
+
+在工程根目录运行，指定全新输出目录，使用已经准备好的 dev 构建依赖。
+
+```bash
+D=work/tb520fu/tests
+T=build/report-lab
+bash "$D/build_diag_fd.sh" build/tb520fu-dev/dual "$T"
+bash "$D/check_diag_boot.sh" build/tb520fu-dev/dual "$T" build/B112
+```
+
+FD 在 fv-work/Build/tb520fuPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd，两个场景各有 report.png、ufs.log 和 scsi.log。FD 不是可直接引导的 Android 镜像。当前尚未验证真实控制台、BDS 时序、看门狗余量和重启留存。

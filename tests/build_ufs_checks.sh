@@ -35,6 +35,11 @@ if [[ ${3:-} == --diag-test ]]; then
         -c firmware/overlay/Platforms/Lenovo/tb520fuPkg/Library/MemoryMapLib/MemoryMapLib.c \
         -o "$out/map-diag.obj"
 fi
+if [[ ${3:-} == --report* ]]; then
+    (cd "$out" && xxd -i LapisVmReport.efi >report_bytes.h)
+    extra=(-DTEST_REPORT)
+    if [[ $3 == --report-missing ]]; then extra+=(-DREPORT_MISSING); fi
+fi
 build tests/qemu_ufs.c Probe efi_application probe
 gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -no-pie tests/ufs_esp.c -o "$out/ufs-test"

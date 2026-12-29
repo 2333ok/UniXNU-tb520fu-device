@@ -11,6 +11,7 @@ parser.add_argument('image', type=Path)
 parser.add_argument('--qemu', default='qemu-system-aarch64')
 parser.add_argument('--bios', default='/usr/share/AAVMF/AAVMF_CODE.fd')
 parser.add_argument('--diag-test', action='store_true')
+parser.add_argument('--report',choices=('ok','missing'))
 a = parser.parse_args()
 image = a.image.resolve()
 out = a.output.resolve()
@@ -50,6 +51,20 @@ with tempfile.TemporaryDirectory(dir=out) as temp:
             vm.stdin.write(key+'\n')
             vm.stdin.flush()
         try:
+            if a.report:
+                wait('Console record appended')
+                start = time.monotonic()
+                picture = out/'report.png'
+                if picture.exists():
+                    raise RuntimeError('use a fresh report directory')
+                time.sleep(1)
+                send('screendump "' + str(out/'report.png') + '" -f png')
+                wait('LAPIS REPORT CRC PASS')
+                if time.monotonic()-start < 7 or not picture.read_bytes().startswith(b'\x89PNG'):
+                    raise RuntimeError('missing screen or short dwell time')
+                wait('LAPIS GPT HEADER_OK' if a.report == 'ok' else 'LAPIS READ SKIP')
+                if log.read_text(errors='replace').count('LAPIS DIAG v1') != 1:
+                    raise RuntimeError('expected exactly one report')
             for marker in ('LAPIS UFS LUN0 4096 PASS','LAPIS ESP RO PASS','LAPIS ESP BOOTAA64 PASS',
                            "default 0 'android'",'ui: graphics'):
                 wait(marker)

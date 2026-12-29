@@ -38,6 +38,13 @@ READ_LOCK_STATUS   = TRUE
 
   !include Include/APRIORI.inc
   !include Include/DXE.inc
+!ifdef $(LAPIS_BOOT_REPORT)
+  FILE DRIVER = 468680B5-5D02-4944-80EB-3CCF13B593A1 {
+    SECTION DXE_DEPEX = LapisReport.depex
+    SECTION PE32 = LapisReport.efi
+    SECTION UI = "LapisReport"
+  }
+!endif
 
   INF MdeModulePkg/Universal/SmbiosDxe/SmbiosDxe.inf
   INF SiliciumPkg/Drivers/SmBiosTableDxe/SmBiosTableDxe.inf

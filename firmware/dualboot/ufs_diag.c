@@ -12,6 +12,11 @@ static EFI_GUID bio = EFI_BLOCK_IO_PROTOCOL_GUID, dp = EFI_DEVICE_PATH_PROTOCOL_
 static EFI_GUID loaded = EFI_LOADED_IMAGE_PROTOCOL_GUID, dxe = DXE_SERVICES_TABLE_GUID;
 static UINT8 sector[BLOCK] __attribute__((aligned(BLOCK)));
 
+#ifdef LAPIS_BOOT_REPORT
+#include "diag_log.h"
+static DiagReport report;
+static void logText(const char *s) { append(&report,s); }
+#else
 static void logText(const char *s) {
     CHAR16 buf[96];
     unsigned i=0;
@@ -19,6 +24,8 @@ static void logText(const char *s) {
     buf[i] = 0;
     sys->ConOut->OutputString(sys->ConOut,buf);
 }
+
+#endif
 
 static void field(const char *key, UINT64 value) {
     char text[18];
@@ -133,7 +140,9 @@ static int eligible(EFI_BLOCK_IO_MEDIA *m) {
 EFI_STATUS EFIAPI entry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     sys = st;
     bs = st->BootServices;
+#ifndef LAPIS_BOOT_REPORT
     if (!st->ConOut || !st->ConOut->OutputString) return EFI_UNSUPPORTED;
+#endif
     line("DIAG","v1 hex");
     EFI_DXE_SERVICES *ds = board(image);
     if (ds) snapshot(ds,"before");
