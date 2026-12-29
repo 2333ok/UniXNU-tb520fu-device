@@ -54,3 +54,32 @@ bash "$D/tests/check_dualboot_layout.sh" build/tb520fu-main/feeds/ShengUfs-db0d9
 ```
 
 最后一项在临时目录应用设备仓 UFS 0001 的 RootLayout.h 变更，使用生产解析器核对系统窗口、验证对象、Data 位置、种子身份与头部 CRC。它不执行 UFS 控制器代码。现阶段未包含 Stage 0、ESP 启动链、Android 切换、实际分区备份恢复或板端安装。开机双系统尚未验收。
+
+## B-112 · 预启动选择逻辑与 ARM64 虚拟机菜单
+
+本轮把两段分别测试，尚未用板级代码连接起来。
+
+- `firmware/dualboot/selector.c` 是可独立编译的决策函数。复用 [OnePlus Stage 0 FDT 解析器](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/c5dee36fa8637bc6b558168fc0609f5ae8750547/boot/stage0/stage0_fdt.h)，不导入其 PMIC 访问、地址和启动镜像挂钩。调用方必须提供经过确认的正常启动原因、可信的缓冲区长度、可用性和按键消抖结果。Android 路径缺失返回 STOP。仅普通启动且单独按住音量加、UEFI 可用、FDT 检查通过时返回 MENU。充电、恢复、异常模式及无按键默认回 Android。这里的键位是原型约定，尚未核对本机 ABL 是否截获。Android bootconfig 中的额外模式信息仍需由调用方识别。
+- `scripts/stage-dualboot-menu.py` 从 B-111 的完整离线安装模拟重新校验并提取 ESP。独立创建只有模拟 GPT 和 ESP 内容的稀疏文件，加入 ARM64 UniXNU.efi 标准回退路径、图形菜单和可选的测试接收器。**不能在设备上使用 menu.sim 或 Receiver.efi。** 接收器只校验请求并故意返回 EFI_ABORTED，不启动系统。
+- 菜单使用现有 oc-like 主题。上下键选择，回车确认，数字键直接选择。默认 10 秒执行 Android 项，即请求冷复位。只有未来设备端分流生效并释放按键后，复位才可能回到 Android。未实现触摸、开机键采样、Android 内核跳转或 ABL 封装。
+- 真机平台 DSC 中 TB520FU_ENABLE_UFS=0。现有 XNU 内的 UFS 驱动不能代替启动前的 UEFI Block I/O。虚拟机用只读 virtio-blk、4 KiB 扇区与 AAVMF。真实 UFS 枚举、精确选择 macos_esp、板级 DarwinBoot 交接、失败回退仍待验证。
+
+### 复现命令
+
+从实际工作区根目录运行，准备 clang-18、lld-18、libfdt-dev、gcc、mtools、QEMU system arm 及 qemu-efi-aarch64。输入目录需为 B-111 的 install-image 输出。使用空的新输出路径，不会修改输入。
+
+```bash
+set -eu
+D=work/tb520fu
+O=build/menu-lab
+SRC=build/dual-lab/main128
+EFI=build/tb520fu-main/tb520fu/macos-27.3-26C5035r/tb520fu_macos/package/Build/Out/AARCH64-RELEASE/UniXNU.efi
+bash "$D/tests/build_dualboot_checks.sh" build/tb520fu-main/feeds/mu_basecore-8f10084c/MdePkg/Include \
+  "$O/bin" inputs/tb520fu/device-dump/live.dtb
+python3 -B "$D/scripts/stage-dualboot-menu.py" "$SRC" "$EFI" "$O/plain"
+python3 -B "$D/scripts/stage-dualboot-menu.py" "$SRC" "$EFI" "$O/probe" --receiver "$O/bin/Receiver.efi"
+python3 -B "$D/tests/check_dualboot_qemu.py" "$O/plain/menu.sim" "$O/probe/menu.sim" "$O/results"
+python3 -B -m unittest discover -s "$D/tests" -p 'test_dualboot*.py'
+```
+
+四项虚拟机测试覆盖默认倒计时复位、上下键选择后进入 XNU 请求接收器、无加载协议返回菜单和关机。结果目录含串口日志和 handoff.png。接收器检查 GPT 分区类型和名称、两个分区参数、持久化选项、DBRDISK1 魔数和打开内核后的 Mach-O 魔数，完整文件一致性由 B-111 校验。
