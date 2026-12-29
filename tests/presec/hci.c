@@ -26,6 +26,11 @@ static void expect(unsigned state) {
     ufs_trace(&t,fetch,1);
     assert(t.point[0].state==state);
 }
+static void hwcg(void) {
+    init();
+    values[GDSC]=0xf822f800;
+    values[AHB]=AHB_AUTO_OFF;
+}
 int main(void) {
     UfsTrace t;
     init(); ufs_trace(&t,fetch,0); assert(!seen[GDSC]);
@@ -37,6 +42,19 @@ int main(void) {
         init(); values[i]=0; expect(U_CLOCK); assert(!seen[CAP]);
     }
     init(); values[AXI]=0x80000003; expect(U_CLOCK); assert(!seen[CAP]);
+    hwcg(); expect(U_STOPPED); assert(seen[VER]==2 && seen[AHB]==4);
+    hwcg(); bad=VER; expect(U_DENIED); assert(!seen[CAP] && seen[VER]==1);
+    hwcg(); values[VER]=0x310; expect(U_INVALID); assert(!seen[CAP]);
+    hwcg(); values[VER]=0x410; values[DB]=2; expect(U_PENDING);
+    hwcg(); values[GDSC]^=1; expect(U_CLOCK); assert(!seen[VER]);
+    hwcg(); values[AXI]=3; expect(U_CLOCK); assert(!seen[VER]);
+    for (unsigned i=GDSC;i<=AGGR;i++) {
+        hwcg(); flip=i; expect(U_CHANGE); assert(!seen[VER]);
+        hwcg(); values[i]=0x80000002; expect(U_CLOCK); assert(!seen[VER]);
+    }
+    hwcg(); values[AHB]=0x80000001; expect(U_CLOCK); assert(!seen[VER]);
+    hwcg(); values[AGGR]=AHB_AUTO_OFF; expect(U_CLOCK); assert(!seen[VER]);
+    hwcg(); values[AGGR]=2; expect(U_CLOCK); assert(!seen[VER]);
     init(); values[HCE]=0; expect(U_OFF); assert(!seen[HCS]);
     init(); values[CFG]=1; expect(U_MCQ); assert(!seen[DB]);
     init(); values[IRQ]=0x800; expect(U_FATAL); assert(!seen[CFG]);

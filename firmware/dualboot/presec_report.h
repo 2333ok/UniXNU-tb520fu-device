@@ -64,6 +64,8 @@ static int render(const LapisHandoff *h, volatile Console *c, unsigned capacity)
         "SHARED","MASKED","GLOBAL_FAULT"};
     logText("\r\nLAPIS PRESEC "); logText(names[r->state]);
     show("   CR ",r->cr); show("   GFSR ",r->gfsr);
+    show(" MA ",(r->cr>>16)&15);
+    show(" MT ",(r->cr>>20)&1);
     show("\r\nID0 ",r->id0); show("   ID1 ",r->id1); show("   ID2 ",r->id2);
     if (r->state>=PRE_NONE && r->epoch==PRE_EPOCH && r->el==h->el) {
         show("\r\nMatches ",r->matches); show("   slot ",r->first);
@@ -99,11 +101,15 @@ static int render(const LapisHandoff *h, volatile Console *c, unsigned capacity)
         const uint32_t *w=p->word;
         logText(i?"\r\nHCI B ":"\r\nHCI A ");
         logText(p->state<=U_CHANGE?states[p->state]:"BAD");
-        if (p->failed) show(" fail ",p->failed);
+        if (w[AHB]==AHB_AUTO_OFF) logText(" AHB HWCG/OFF");
+        if (p->failed) show(" at ",p->failed);
         if (p->state==U_SKIP) continue;
         show("\r\nGDSC ",w[GDSC]); show(" AXI ",w[AXI]); show(" AHB ",w[AHB]);
         show(" AGGR ",w[AGGR]); show(" ICE ",w[ICE_CLK]);
-        if (w[CAP]==UINT32_MAX) continue;
+        if (w[CAP]==UINT32_MAX) {
+            if (w[VER]!=UINT32_MAX) show(" VER ",w[VER]);
+            continue;
+        }
         show("\r\nCAP ",w[CAP]); show(" VER ",w[VER]); show(" HCE ",w[HCE]);
         show(" HCS ",w[HCS]); show(" CFG ",w[CFG]);
         show("\r\nIS ",w[IRQ]); show(" IE ",w[IE]); show(" DB ",w[DB]); show(" TM ",w[TM]);

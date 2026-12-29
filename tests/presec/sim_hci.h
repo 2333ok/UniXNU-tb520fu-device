@@ -4,8 +4,9 @@
 static unsigned hciReads;
 static int fakeHci(uint32_t addr,uint32_t *value) {
     switch (addr) {
-    case 0x177004: *value=0x80000000; break;
-    case 0x177018: case 0x177024: case 0x1770e4: *value=1; break;
+    case 0x177004: *value=0xf822f800; break;
+    case 0x177024: *value=0x80000003; break;
+    case 0x177018: case 0x1770e4: *value=1; break;
     case 0x177074: case 0x1d84000: case 0x1d84020: case 0x1d84024:
     case 0x1d84078: case 0x1d84060: case 0x1d84080: *value=0; break;
     case 0x1d84008: *value=0x400; break;

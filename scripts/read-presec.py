@@ -90,7 +90,8 @@ def hci_report(data):
                         else 9 if w[8] & 15 == 15 else 10)
             need(state == expected, 'HCI inconsistent queue')
         raw = ' '.join(f'{k}={v:08x}' for k, v in zip(keys, w))
-        rows.append(f'HCI {label} {names[state]} failed={failed:x} {raw}')
+        gate = ' AHB_HWCG_OFF' if w[2] == 0x80000003 else ''
+        rows.append(f'HCI {label} {names[state]}{gate} offset={failed:x} {raw}')
     delta = sum(1 << i for i in range(16) if values[i+2] != values[i+20])
     need(values[36] == (delta if values[18] else 0), 'HCI delta')
     return rows + [f'HCI delta={values[36]:04x}']
@@ -119,6 +120,8 @@ def extract(blob, epoch, extra=None):
 
 def report(data, catalog, all_slots=False):
     rows, relevant = decode(data, all_slots)
+    cr = struct.unpack_from('<I', data, 20)[0]
+    rows.append(f'CR={cr:08x} MemAttr={(cr >> 16) & 15:x} MTCFG={(cr >> 20) & 1}')
     for i, sid, mask, kind, bank, display in relevant:
         rows.append(f'slot={i} sid={sid:x} mask={mask:x} type={kind} '
                     f'cb={bank if not kind else "-"} LanaiMDP={display}')

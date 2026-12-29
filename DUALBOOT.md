@@ -723,3 +723,29 @@ python3 -B "$D/scripts/read-presec.py" after.bin "$B/B132-verified/check/host.tx
 | 2 | 00290406 | 0a9f00e0，M=0 | CLOCK / CLOCK | 187368 / 199848 |
 
 第一轮 CR 与白名单差 bit18，严格匹配提前返回，不能据此认定 CB0 改变。第二轮照片与日志吻合，SMMU 474 读，failed offset ffffffff。两次 GDSC=f822f800、AXI=00000001、AHB=80000003，AHB bit31 触发保守停止。AGGR、ICE 和 HCI 的全一值是未读标记。Delta=0 只说明采到的字段一致，无法判断 HCE、在途请求或 DMA 归属。两轮原始副本均为 0/3 独立 CRC 有效，逐位多数恢复后 LPR2、LPS1、HCI1 CRC 均通过。下一步先核对 CR bit18 与 AHB 硬件门控语义，不放宽保护、不强制开钟。
+
+### B-139 · 精确 sCR0、AHB HWCG 门控与 VER 首读诊断（2026-12-29，待上机）
+
+对照 Arm SMMUv2 规范（Arm IHI 0062D.c）、Linux `gcc-sm8650.c` / `clk-branch.c` 与 B-138 两轮原始记录，在保持纯只读且不改变硬件状态的前提下收紧并补充清理前诊断门控。
+
+- **sCR0 精确白名单与稳定性保护**：B-138 两轮 `sCR0` 仅差 bit 18（`0x002d0406` 与 `0x00290406`），属于 `MemAttr[19:16]`，且两次 `MTCFG`（bit 20）均为 0；该字段复位值未规定，变化来源仍未证实。`presec_board.c` 收紧 `id0=0x4c017e6b`、`id2=0x5111`，仅允许这两个精确 `CR` 值进入 CB0 探测，抓取与二次稳定性校验均不屏蔽 bit 18，运行期翻转仍报 `CHANGED`。
+- **AHB HWCG/CLK_OFF 门控与四路时钟复读**：B-138 第二轮 `AHB=0x80000003` 同时置位软件使能（bit 0）、HWCG（bit 1）与 `CLK_OFF`（bit 31）。`presec_hci.h` 将非 AHB 时钟分支收紧为必须 `bit0=1` 且 `bit31=0`；仅在精确观察到 `AHB=0x80000003`、`GDSC=0xf822f800`、`AXI=0x00000001` 时允许受保护探测，并在触及 HCI 前对 `GDSC..AGGR` 四路时钟二次复读（含 bit 31），任一抖动即报 `CHANGED` 退出。Linux 在 HWCG 下跳过停钟等待不能证明 SEC 阶段 MMIO 必然安全，同步异常保护仍无法排除异步 SError 或总线挂起。
+- **VER 首读与屏显/解码扩展**：进入控制器时首读只读版本寄存器 `VER`（`0x1d84008`）；在 `AHB_AUTO_OFF` 路径下仅接受 `0x400` 或 `0x410`，否则立即报 `INVALID` 且不读 `CAP`/`HCE` 或队列寄存器。屏显增加 `MA`/`MT`、`AHB HWCG/OFF`、`at <offset>` 与 `CAP` 未读时的 `VER` 回显；`scripts/read-presec.py` 同步输出 `CR`/`MemAttr`/`MTCFG`、`AHB_HWCG_OFF` 与 `offset=`。
+
+工作区根目录复现，构建、模拟与打包均须使用全新输出目录。
+
+~~~sh
+D=work/tb520fu
+B=build/tb520fu-dev
+python3 -B -m unittest discover -s "$D/tests" -p 'test_dualboot*.py'
+for f in build/B138/after{,2}.bin; do
+  python3 -B "$D/scripts/read-presec.py" "$f" "$B/B132-verified/check/host.txt" --epoch 0x3f164768 --all-slots
+done
+bash "$D/tests/build_diag_fd.sh" "$B/dual" "$B/B139-a" --presec "$PWD"
+bash "$D/tests/presec/board.sh" "$B/B139-a" "$B/B139-sim2"
+bash "$D/tests/presec/pack.sh" "$B/B139-a" build/B139-final
+# 实机回收后解码
+python3 -B "$D/scripts/read-presec.py" after.bin "$B/B132-verified/check/host.txt" --epoch 0x0b4e6a1f --all-slots
+~~~
+
+51 项 Python 双系统单测与 B-138 两轮记录解码通过。`board.sh`（`build/tb520fu-dev/B139-sim2`）主机 HCI ASan/UBSan 门控与故障注入、QEMU EL1/EL2 同步异常恢复与策略门控、AAVMF 128 槽满环屏显及 HOB/LPR2 CRC（`AHB HWCG/OFF`、`HCI A PENDING`、`HCI B STOPPED`、`Delta 00001000`）与主机 32 位 `CR` 逐位负例均通过。FD 编译与回拆通过，FVMAIN 剩余 `3440` 字节（`FVMAIN_COMPACT` `677680 / 3145728`）。最终产物 `build/B139-final/B139-presec.img` 共 `1777664` 字节，epoch `0x0b4e6a1f`，镜像 SHA-256 `4bd12848fa2e4de4b63ed121de9420ae360147d7e11d2d5fc8e2fefbfea5b54f`，FD SHA-256 `fe3b2f4eb07f1c0a5cc0d2dccb7c6229f6003cf22fe2bc341e03dee12a85468e`。DTB、只读返回 Android 菜单 FAT 与历史基线镜像哈希均一致。DMA 归属仍未知，保持纯只读，无刷写、无独占接管、未上机、未推送。

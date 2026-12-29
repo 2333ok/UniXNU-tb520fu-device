@@ -18,6 +18,7 @@ int LapisLoad(const volatile uint32_t *addr,uint32_t *value) {
     }
     assert(off<4096);
     *value=*addr;
+    if (!off && mode==5 && reads) *value^=1u<<18;
     if (off==0xc00 && mode==3 && reads) *value=1;
     return 1;
 }
@@ -48,6 +49,20 @@ int main(void) {
         } else {
             assert(h.record.state==PRE_CHANGED && reads==(mode==2?2u:1u));
         }
+    }
+    simPage[512]=0x80000060;
+    LapisHandoff h;
+    reads=0;
+    LapisBefore(&h);
+    assert(h.record.state==PRE_CHANGED && reads==1 && !hciReads);
+    mode=0;
+    for (unsigned i=0;i<32;i++) {
+        reads=0;
+        simPage[0]=0x00290406^(1u<<i);
+        LapisBefore(&h);
+        if (i==18) assert(reads==2 && h.record.state==PRE_TRANSLATED);
+        else assert(!reads);
+        assert(!hciReads);
     }
     return fflush(stdout)!=0;
 }

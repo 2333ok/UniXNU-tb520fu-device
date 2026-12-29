@@ -23,13 +23,32 @@ static inline int ufs_get(UfsPoint *p,UfsFetch read,unsigned i) {
     p->failed=ufs_address[i];
     return 0;
 }
+// Only the observed AHB vote + HWCG + CLK_OFF combination is eligible
+// for a guarded probe. AXI and AGGR still need active software votes.
+#define AHB_AUTO_OFF 0x80000003u
 static inline int ufs_clocks(UfsPoint *p,UfsFetch read) {
     for (unsigned i=GDSC;i<=ICE_CLK;i++) {
         if (!ufs_get(p,read,i)) return 0;
         uint32_t v=p->word[i];
-        if (i==ICE_CLK) continue;
-        if (i==GDSC ? !(v>>31) : (!(v&3) || (v>>31))) {
+        if (i==ICE_CLK || (i==AHB && v==AHB_AUTO_OFF)) continue;
+        if (i==GDSC ? !(v>>31) : (!(v&1) || (v>>31))) {
             p->state=U_CLOCK;
+            return 0;
+        }
+    }
+    if (p->word[AHB]==AHB_AUTO_OFF &&
+        (p->word[GDSC]!=0xf822f800 || p->word[AXI]!=1)) {
+        p->state=U_CLOCK;
+        return 0;
+    }
+    // Check the entire clock path again, including bit 31. A moving
+    // sample cannot grant access, even if the new value looks enabled.
+    for (unsigned i=GDSC;i<=AGGR;i++) {
+        uint32_t first=p->word[i];
+        if (!ufs_get(p,read,i)) return 0;
+        if (first!=p->word[i]) {
+            p->failed=ufs_address[i];
+            p->state=U_CHANGE;
             return 0;
         }
     }
@@ -37,9 +56,14 @@ static inline int ufs_clocks(UfsPoint *p,UfsFetch read) {
 }
 static inline void ufs_point(UfsPoint *p,UfsFetch read) {
     if (!ufs_clocks(p,read)) return;
-    for (unsigned i=CAP;i<=HCE;i++) if (!ufs_get(p,read,i)) return;
+    // First touch is the read-only UFSHCI version register.
     uint32_t *w=p->word;
-    if (!w[VER]) { p->state=U_INVALID; return; }
+    if (!ufs_get(p,read,VER)) return;
+    if (!w[VER] || (w[AHB]==AHB_AUTO_OFF && w[VER]!=0x400 && w[VER]!=0x410)) {
+        p->state=U_INVALID;
+        return;
+    }
+    if (!ufs_get(p,read,CAP) || !ufs_get(p,read,HCE)) return;
     if (!(w[HCE]&1)) { p->state=U_OFF; return; }
     for (unsigned i=HCS;i<=IE;i++) if (!ufs_get(p,read,i)) return;
     if (w[IRQ]&0x71880) { p->state=U_FATAL; return; }

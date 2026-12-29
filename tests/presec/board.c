@@ -42,6 +42,7 @@ void run(void) {
         } else if (h.record.state!=PRE_ROUTE_ONLY || h.reads!=236) return;
     }
     if (hciReads) return;
+    simPage[0]=0x002d0406;
     simPage[0x80000/4]=0xa9f00e0;
     LapisBefore(&h);
     if (h.el==1 && (h.ufs.point[0].state!=U_PENDING || h.ufs.point[1].state!=U_STOPPED ||

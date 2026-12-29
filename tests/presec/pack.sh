@@ -19,7 +19,7 @@ sha256sum -c - <<HASH
 b3bb59d1444a438e3e0f4c792091048e424ac8d28177d227cf4ded8bbd03030c  $dtb
 HASH
 cp build/B117/diag.fat "$out/menu.fat"
-img=$out/B137-presec.img
+img=$out/B139-presec.img
 work/dev/unixnu bootimg --config "$root/inputs/tb520fu/unixnu.dev.toml" --out "$out/unixnu" \
     --uefi "$base/uefi-sheng" --fd "$fd" --dtb "$dtb" --ramdisk "$out/menu.fat" -o "$img"
 python3 -B "$(dirname "$0")/verify.py" "$build" "$img" "$dtb"

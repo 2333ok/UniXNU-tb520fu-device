@@ -45,10 +45,13 @@ void LapisBefore(LapisHandoff *h) {
     PreInput in={sample,h,PRE_EPOCH,h->el,(ctl&1)?0:PRE_GR0,4096};
     pre_capture(&h->record,&in);
     PreRecord *r=&h->record;
+    // B-138: both exact sCR0 values have MTCFG=0. Bit 18 belongs to
+    // MemAttr. Never mask it in either capture or in the stability check.
     // B-134 geometry only. No CB access on masked, shared or changed routes.
     if (r->state==PRE_ROUTE_ONLY && r->el==1 && r->first==0 && r->bank==0 &&
         !r->peers && r->slot[0].smr==0x80000060 && !r->slot[0].route &&
-        r->id1==0x60000047 && (r->id0&255)==107 && r->cr==0x00290406) {
+        r->id1==0x60000047 && r->id0==0x4c017e6b && r->id2==0x5111 &&
+        (r->cr==0x00290406 || r->cr==0x002d0406)) {
         uint32_t a=0,b=0;
         const volatile uint32_t *cb=LAPIS_GR0+0x80000/4;
         h->reads++;
