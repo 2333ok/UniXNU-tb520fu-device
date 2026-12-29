@@ -389,7 +389,7 @@ flowchart TD
     D --> E[私有 InfoBlk 与服务模拟 B-123 至 B-125]
     E --> F[B-126 审计真实调用点]
     F --> G[B-127 主机模拟配置读取和电源通知通过]
-    G --> H[下一步 核对前置服务与内存及 DMA 归属]
+    G --> H[B-128 静态核对完成，运行时映射与 DMA 归属待证]
     H --> I[获准后 验证板级只读 LU0 与独立 ESP]
     I --> J[另行授权后 验证安装和双系统启动]
 ```
@@ -464,3 +464,57 @@ python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
 - exercise.c 对两棵树分别清空正常默认值后验证十次调用的结果，另测平台值 15 的挡位特例。所有负例仅修改内存副本。按调用序号 1–10 分别触发节点歧义、错误基址、FUA 宽度错误、重试属性缺失、超时节点缺失、属性错序、初始速度节点缺失、挡位缺失、性能速度节点缺失、速率缺失。各次失败均可重试，第 11 次用完整树成功。成功后缓存命中。attempt 保留部分结果，active 只在全部成功时提交。这是主动增加的隔离，不能推断原厂有同样的回滚语义。
 - power.c 克隆 B-125 的本地表，独立增加 MpCpu +0x58 注册及 +0x60 注销，后者用于模型清理。仅允许一个活动实例。显式拒绝注册时 attach 返回 EFI_UNSUPPORTED，设备上下文仍存活，需要 detach。缺槽时直接拒绝。回调只记录 OFF/ON，不执行硬件操作。通过同名 UFS_DRVR 递归锁别名嵌套进入，切换虚拟所有者后再验证释放平衡。通知在途时禁止拆除与重入。注销失败保留上下文，成功后拒绝迟到事件，重新绑定不写旧对象。
 - 两份原厂树、十处失败及恢复、通知生命周期在 x86-64 GCC ASan/UBSan 与静态 ARM64 Linux QEMU user 下通过，输出一致。B-125 的 21 次执行及 32 项双系统回归通过。没有加载原厂 PE、发布真实协议或验证 DMA、真实多核并发、UFS 初始化和块读取。下一步仍需确认固件前置依赖与资源归属。
+
+### B-128 · 原厂 UFS 前置模块裁剪与 SID 0x60（2026-12-29，离线审计）
+
+**决策**　先把目标限定在发现整盘 LU0。28 个原厂模块中，优先评估移出 SdccDxe，再把 DiskIoDxe、PartitionDxe 延后到文件系统阶段。得到的是 25 个原厂模块的对照候选，含 UFSDxe 本身，不是能启动的最小集合。未改动 APRIORI、FD、映射或驱动。B-121 固件仍禁止引导。
+
+#### 分阶段裁剪依据
+
+对照 SteamOS 872db5c 的 tb520fuPkg/Include/APRIORI.inc、DXE.inc、docs/tb520fu-uefi-debug.md 及 tb520fu-y703-baseline.md。该项目 v8 遇到 WLUN NOT READY，v10 记录已到 UFS/FAT，保留了板级适配。该结果不能外推到本地未打补丁的组合。OnePlus 的 uefi-erhai.patch 同时注释 HALIOMMU 和 UFSDxe，不能用来证明只删前者也行。
+
+| 目标或模块 | 裁剪判断与证据（本地 B-121 PE 的 RVA，十六进制） |
+| --- | --- |
+| 仅发现整盘 | SdccDxe 是另一条存储路径，与 UFS 共享多种协议标识，未找到 UFSDxe 需要它先发布的专有服务。DiskIoDxe、PartitionDxe 面向磁盘访问与分区发现。若使用 B-113 自有只读 GPT 消费者，可先不调度二者。标准分区句柄、FAT 和 ESP 文件访问阶段保留或恢复对应服务。现有离线前缀到 UFSDxe 截止，不含完整文件系统启动链 |
+| 交接与平台 | EnvDxeEnhanced 及其 HOB、Kernel、DTB 契约仍未在固件满足。保留 SmemDxe → DALSys → HWIODxeDriver 和 ChipInfo、PlatformInfoDxeDriver。UFSDxe 18774 查平台，失败可在 187a8 直接读 0x01fc8004，不能拿失败回退当作无副作用替代。源码 RamManagerDxe 属于另外的内存管理问题，不计入 28 |
+| 映射与时钟 | UFSDxe.depex 为 06 08（TRUE、END），实际 3d08 查 HWIO，3d2c、3da0 依次请求 +UFS_MEM_UFS 和 +UFS_MEM_ICE，成功后 3e14 进入 IOMMU，才到 3e38。17f28 查 Clock，错误可进入 17f6c 断言。保留 HALIOMMU 和 ClockDxe。不能用伪成功替代 |
+| 电源与互连 | 保留 ULogDxe、CmdDbDxe、PwrUtilsDxe、NpaDxe、RpmhDxe、VcsDxe、ICBDxe 作为前置候选。Clock 在 ca3c、cac8、cb74、cf90 查多项服务。UFSDxe 10da4 → 18b44 经 18ba0 → 192bc 在 19308 查 NPA，涉及 /pm/ldob17/mV 等资源。失败可返回 4，但 10da8 已覆盖返回值，无法由继续执行推断电源可用。PmicDxe、SPMI、DALTLMM、I2C 暂不认定可删，也不能放行冷初始化 |
+| 通信与诊断 | IPCCDxe 1530 发布，Smp2pDxe 3b74 查找、145c 发布另一协议，SSRDxe 2320 查找。ClockDxe e150 → e388 → e3d4 与 SSRDxe 317c 均查 3bfcf64d 前缀的协议，Clock 错误分支 e198 记录 QDSS glink init fail。两者均为消费者，未证实 SSR 是该服务提供者。三个通信模块可作为第二组隔离实验，须先排除电源、通知和异步回调依赖 |
+| 安全服务 | ShmBridgeDxeLA 14dc、ScmDxeCompat 1538 发布的协议分别在 UFSDxe 12368、4484 等处查找。存在延迟通知和 RPMB 等条件路径，未证明全部属于普通 LU0 读取，也未证明可安全省略。暂保留 |
+
+复核 B-121 原 FD（SHA-256 f386798f715f0f75ed1d7edd305f7b49ffce3d8211124046b75ef0ec42de8fca）。使用 stock_fv.py 的 audit、verify、dispatch 和 pushes，仅在内存从 40 个 APRIORI 项和报告程序中排除指定项，按原序复查每个剩余 DEPEX PUSH 的 GUID 字节是否仍见于更早 PE。保留既有 PcdDxe 自引用例外。下表数字只统计原厂 EFI。
+
+| 排除项 | 剩余 | 新缺失的前序 GUID |
+| --- | ---: | --- |
+| 无 / 仅 SdccDxe / 再延后 DiskIoDxe、PartitionDxe | 28 / 27 / 25 | 均无 |
+| 在 25 项上再移出 IPCCDxe、Smp2pDxe、SSRDxe | 22 | 无，尚未通过动态依赖验证 |
+| 从原集单独排除 SmemDxe、SPMI、DALTLMM 之一 | 各 27 | 分别影响 DALSys 的 f4e5c7d0、PmicDxe 的 fa5f306b、I2C 的 ad9aec18 |
+| 从原集单独排除 HALIOMMU、HWIODxeDriver、ClockDxe、NpaDxe 或 PmicDxe | 各 27 | 均无，展示此检查的盲区 |
+
+这是字面量筛查，不能验证协议发布、依赖表达式的实际值、驱动返回状态或回调顺序。APRIORI 还可以绕过 DEPEX。不能把 22 项结果当成可用配置。
+
+#### CPU 映射与 DMA 需要分别核实
+
+- lapis_hob.compiled_map 校验 Sec.efi 与 FD 中 SEC 的表逐字节一致，得到 48 项。B-127 的 13b30.dtb 中 /soc/registermap 的 14 项 MemLabel、基址和长度全部匹配。SteamOS 和本地静态表均有 SMMU 0x15000000+0x200000。编译表和 registermap 均未覆盖 UFS 父区 0x01d80000+0x40000、GCC 页 0x00177000 及 QTB 两段 0x016f1000、0x016e1100。不能由此推断实际页表缺失，也没有证据要求访问 QTB。
+- DALSys.efi 的 409f0 父项为 UFS_MEM_UFS_2LANE_G5_REGS，物理基址与预设地址同为 0x01d80000。子表 2b868 为 +0x4000、长 0x3000，2b880 为 +0x8000、长 0x18000。前者匹配 Android 的 HCI，后者覆盖范围大于 Android 的 ICE 单项 0x8000，另涉及 HWKM 区域。不能按整个父区放宽权限。
+- HWIODxeDriver 14f0 发布 9e61de7c 协议。表 60d0 的 +08 → 13ec，经 DAL 句柄 +48 → 1608 → 1648。按加号查子表后 1704 → 1770。1798–17a0 在预设地址非零且 AlwaysMap 为零时可走 1888 返回预设值，否则 1810、1820 经 DAL 表 +70、+80 请求映射与信息。1c74 查询 AlwaysMap 失败时取零。DALSys 属性块 28650 附近的设备 0x02000070 和 28724 处记录与 AlwaysMap=1 相符，尚未验证实际属性选择或映射结果。
+- UFSDxe 的 10d74 → 1832c 对控制器 0 仍返回固定基址 0x01d80000。17f70–17f80 有直接访问 0x00177074 的读改写路径。HWIO 返回非空并不保证固定地址及 GCC 页可访问。未观察到实际 GCD、页表或缓存属性。保持独占与诊断映射开关关闭。
+
+#### SID 0x60 的证据边界
+
+1. **固件声明**　B-127 的两份树都能读到存储参数，但偏移 0xcb18 的树没有 /soc/iort。偏移 0x13b30 的树有 26 个 IORT 节点，3 个实例、23 个具名客户端。118 条 SIDMappings 的 NumIDs 均为 1，110 条引用实例 1。唯一 OutputBase=0x60 的条目位于 NAMEDNODE_UFS_95MEM/SIDMappings/SIDMappings_0。DevObjectName 为 UFS_MEM，InputBase=0x03000000，Flags=0，OutputReference=1 指向 APPS_MMU500_SMMU_APP，BaseAddress=0x15000000、Span=0x80000。DeviceMemAddressSize=0x24，CacheCoherency=0。InputBase 不能用作 HCI 基址。仅凭存储节点存在无法选树。
+2. **Android 交叉证据**　按 live.dtb 的 phandle 和 #iommu-cells 重算。apps-smmu 的 89 项直接引用中，仅 /soc/ufshc@1d84000 的 (0x51,0x60,0) 命中。两个 PCIe 节点的 4 段 iommu-map 只涉及 0x1400、0x1401、0x1480、0x1481。anoc_1_qtb 的 SID 范围包含 0x60，handoff-smrs 不覆盖它。Android 声明 dma-coherent、fastmap 和地址池 (0x1000,0xfffff000)，不能据此推断 UEFI 缓存一致性、恒等映射或 DMA 地址范围。Android 的 SMMU 主 reg、IORT Span、SEC 映射窗口长度分别为 0x100000、0x80000、0x200000，基址一致但用途不同。
+3. **原厂消费路径**　HALIOMMU 151c 先发布协议，1524 才调用 5178，51b8 查 DTB Extension，51e4 查 /soc/iort，解析失败可返回 EFI_NOT_READY。因此看到协议不足以确认 IORT 初始化。UFSDxe 19198 定位，1920c 经 +08 取得子表。由 HALIOMMU b0b8 → 14d0 → b0d0 核对子表 +00、+40、+10 分别指向 15e8、2098、16e8，匹配 UFSDxe 19160 创建、191dc 配置、19230 绑定 UFS_MEM。绑定路径包含寄存器写入分支。EnableUfsIOC=1 是配置值，不能证明 CB 所有权。禁止为验证假设执行绑定。
+4. **仍缺证据**　两套描述一致指向 UFS。B-117 未启用 MMIO 采样，手头没有二次引导时的有效 SMR、S2CR、CB、同 CB 共享者、页表范围和 DMA 缓冲归属。未确定是否有固件仍持有队列。不能认定空闲、旁路、独占、可重绑或可引导。下一步可单独做离线 IORT 与 DAL 表一致性检查、模拟协议已发布但初始化失败、预设地址无映射及多重 SID 命中等拒绝路径。保持 PCD=0 和现有固件不变。
+
+复核关键声明时，从工程根目录使用 B-127 已校验样本。以下只读文件，不访问设备。
+
+```bash
+tree=build/tb520fu-dev/B127-verified/13b30.dtb
+client=/soc/iort/NAMEDNODE_UFS_95MEM
+sid=$client/SIDMappings/SIDMappings_0
+smmu=/soc/iort/APPS_MMU500_SMMU_APP
+fdtget -t s "$tree" "$client" DevObjectName
+fdtget -t x "$tree" "$sid" OutputBase "$sid" OutputReference "$smmu" phandle "$smmu" BaseAddress
+fdtget -t x inputs/tb520fu/device-dump/live.dtb /soc/ufshc@1d84000 iommus
+```
