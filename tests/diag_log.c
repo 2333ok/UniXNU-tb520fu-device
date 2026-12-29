@@ -18,6 +18,15 @@ int main(int argc,char **argv) {
         assert(retain(c,RECORD_TOTAL,&r));
         return fwrite(c->bytes,1,c->size,stdout)!=c->size;
     }
+    assert(log_gate(0,0,0,RECORD_TOTAL,&r)==LOG_FRAME);
+    assert(log_gate(1,0,0,RECORD_TOTAL,&r)==LOG_SIG);
+    assert(log_gate(CONSOLE_SIG,1,0,RECORD_TOTAL,&r)==LOG_RING);
+    assert(log_gate(CONSOLE_SIG,0,2097140,2097140,&r)==LOG_FULL);
+    assert(log_gate(CONSOLE_SIG,0,2097141,2097140,&r)==LOG_BOUNDS);
+    assert(log_gate(CONSOLE_SIG,1,1,RECORD_TOTAL,&r)==LOG_SPACE);
+    c->sig=CONSOLE_SIG; c->size=RECORD_TOTAL; c->start=2;
+    assert(!retain(c,RECORD_TOTAL,&r) && c->size==RECORD_TOTAL && c->start==2);
+    c->sig=c->size=c->start=0;
     append(&r,"abc"); append(&r,"def");
     assert(!retain(c,RECORD_TOTAL-1,&r) && !c->sig);
     c->size=c->start=3;

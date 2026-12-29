@@ -17,7 +17,7 @@ def need(ok, message):
         raise ValueError(message)
 
 
-def decode(data):
+def decode(data, all_slots=False):
     need(len(data) == 1096 and data[:4] == b'LPS1', 'length or magic')
     v = struct.unpack('<274I', data)
     need(v[1] == len(data) and v[-1] == zlib.crc32(data[:-4]), 'CRC or size')
@@ -69,7 +69,7 @@ def decode(data):
     rows = [f'epoch={epoch} EL{el} SID60={STATES[state]} hits={hits} '
             f'bank={bank if bank != missing else "-"} peers={peers} '
             f'ctl={ctl:08x} gfsr={fault:x}']
-    return rows, [(i, *slots[i], display(i)) for i in hits + peers]
+    return rows, [(i, *slots[i], display(i)) for i in (slots if all_slots else hits + peers)]
 
 
 def extract(blob, epoch):
@@ -89,8 +89,8 @@ def extract(blob, epoch):
     return data
 
 
-def report(data, catalog):
-    rows, relevant = decode(data)
+def report(data, catalog, all_slots=False):
+    rows, relevant = decode(data, all_slots)
     for i, sid, mask, kind, bank, display in relevant:
         rows.append(f'slot={i} sid={sid:x} mask={mask:x} type={kind} '
                     f'cb={bank if not kind else "-"} LanaiMDP={display}')
@@ -108,11 +108,12 @@ if __name__ == '__main__':
     parser.add_argument('record', type=Path)
     parser.add_argument('catalog', type=Path)
     parser.add_argument('--epoch', required=True, type=lambda s: int(s, 0))
+    parser.add_argument('--all-slots', action='store_true')
     args = parser.parse_args()
     print('Static candidates only. Live owner UNKNOWN. Takeover BLOCKED.')
     try:
         need(args.record.is_file() and args.record.stat().st_size <= 2097152, 'record size')
         need(args.catalog.is_file() and args.catalog.stat().st_size <= 65536, 'catalog size')
-        print(report(extract(args.record.read_bytes(), args.epoch), args.catalog.read_text().splitlines()))
+        print(report(extract(args.record.read_bytes(), args.epoch), args.catalog.read_text().splitlines(), args.all_slots))
     except (OSError, ValueError) as error:
         parser.error(str(error))

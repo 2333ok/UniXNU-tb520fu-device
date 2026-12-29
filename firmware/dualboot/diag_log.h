@@ -28,11 +28,20 @@ enum { RECORD_STRIDE=4160, RECORD_TOTAL=3*RECORD_STRIDE };
 static inline void hex8(char *p, uint32_t x) {
     for (int i=7;i>=0;i--,x>>=4) p[i]="0123456789abcdef"[x&15];
 }
+enum LogGate { LOG_READY, LOG_SIG, LOG_BOUNDS, LOG_FULL, LOG_RING, LOG_SPACE, LOG_FRAME };
+static inline enum LogGate log_gate(uint32_t sig,uint32_t start,uint32_t n,
+                                    unsigned capacity,const DiagReport *r) {
+    if (sig!=CONSOLE_SIG && (sig || n)) return LOG_SIG;
+    if (n>capacity || start>capacity) return LOG_BOUNDS;
+    if (n==capacity) return LOG_FULL;
+    if (start!=n) return LOG_RING;
+    if (capacity-n<RECORD_TOTAL) return LOG_SPACE;
+    if (!r->used || r->used>=sizeof(r->text) || r->truncated>1) return LOG_FRAME;
+    return LOG_READY;
+}
 static inline int retain(volatile Console *c, unsigned capacity, const DiagReport *r) {
     uint32_t n=c->size;
-    if ((c->sig != CONSOLE_SIG && (c->sig || n)) || c->start != n ||
-        n > capacity || capacity-n < RECORD_TOTAL || !r->used ||
-        r->used >= sizeof(r->text) || r->truncated > 1) return 0;
+    if (log_gate(c->sig,c->start,n,capacity,r)!=LOG_READY) return 0;
     // CRC covers flags, length, status and text. Header offsets are part of LPR2.
     static char frame[RECORD_STRIDE];
     const char *tag="LPR2 ";

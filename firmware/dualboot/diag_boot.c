@@ -21,6 +21,11 @@ static int draw(void) {
     UINTN w=g->Mode->Info->HorizontalResolution, h=g->Mode->Info->VerticalResolution;
     if (w<640 || h<480 || w>8192 || h>8192) return 0;
     UINTN scale=w>=2000 && h>=1500 ? 3 : w>=1500 && h>=1000 ? 2 : 1;
+#ifdef LAPIS_PRESEC
+    unsigned lines=1;
+    for (unsigned i=0;i<report.used;i++) lines+=report.text[i]=='\n';
+    while (scale>1 && lines*19*scale>h-32) scale--;
+#endif
     UINTN width=w-32, row=19*scale;
     EFI_GRAPHICS_OUTPUT_BLT_PIXEL *buf, bg={32,20,10,0}, fg={249,235,216,0};
     if (EFI_ERROR(bs->AllocatePool(EfiBootServicesData,width*row*sizeof(*buf),(VOID **)&buf))) return 0;

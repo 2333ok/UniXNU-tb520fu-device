@@ -24,6 +24,10 @@ static int simRead(void *ctx, uint32_t off, uint32_t *value) {
     }
     return 1;
 }
+static int sameText(const char *a,const char *b) {
+    while (*b) if (*a++!=*b++) return 0;
+    return 1;
+}
 static void EFIAPI noop(EFI_EVENT e,VOID *context) { (void)e; (void)context; }
 EFI_STATUS EFIAPI test(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     EFI_GUID hguid=LAPIS_PRE_GUID, list=HOB_LIST_GUID;
@@ -34,6 +38,25 @@ EFI_STATUS EFIAPI test(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     fixture.end.HobLength=8;
     fixture.end.HobType=EFI_HOB_TYPE_END_OF_HOB_LIST;
     PreInput input={simRead,NULL,PRE_EPOCH,1,PRE_GR0,4096};
+    pre_capture(&h->record,&input);
+    // Exercise maximum display density and a completely full ring.
+    h->version=1; h->el=1; h->reads=524; h->failed=UINT32_MAX;
+    h->record.id0=(1u<<27)|128;
+    for (unsigned i=2;i<128;i++) h->record.slot[i]=(PreSlot){0x80001000+i,4};
+    h->record.checksum=digest(&h->record);
+    h->sum=pre_meta(h);
+    static UINT32 full[4096]={CONSOLE_SIG,2,16372,0xdeadbeef};
+    if (render(h,(volatile Console *)full,16372) || report.truncated ||
+        report.used>4000 || full[3]!=0xdeadbeef || full[1]!=2) return EFI_ABORTED;
+    unsigned lines=0,found=0;
+    for (unsigned i=0;i<report.used;i++) {
+        if (report.text[i]=='\n') lines++;
+        if (i+20<report.used && sameText(report.text+i,"7f 8000107f 00000004")) found|=1;
+        if (i+4<report.used && sameText(report.text+i,"FULL")) found|=2;
+    }
+    if (lines>45 || found!=3) return EFI_ABORTED;
+    st->ConOut->OutputString(st->ConOut,L"128 SLOTS FULL PASS\r\n");
+    report.used=0; envelope.used=0;
     pre_capture(&h->record,&input);
     h->version=1; h->el=1; h->reads=18; h->failed=UINT32_MAX;
     h->sum=pre_meta(h);

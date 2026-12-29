@@ -6,7 +6,7 @@ extern int LapisLoad(const volatile uint32_t *, uint32_t *);
 #ifndef LAPIS_SIM_RAM
 #define LAPIS_GR0 ((const volatile uint32_t *)0x15000000ULL)
 #else
-extern uint32_t simPage[1024];
+extern uint32_t simPage[];
 #define LAPIS_GR0 simPage
 #endif
 
@@ -32,8 +32,35 @@ void LapisBefore(LapisHandoff *h) {
     h->reads=0;
     h->failed=UINT32_MAX;
     // With translation enabled there is no verified stage-one mapping.
-    // No context bank, translation base or UFS register reads in this profile.
+    // First establish stable ownership candidates from GR0 alone.
     PreInput in={sample,h,PRE_EPOCH,h->el,(ctl&1)?0:PRE_GR0,4096};
     pre_capture(&h->record,&in);
+    PreRecord *r=&h->record;
+    // B-134 geometry only. No CB access on masked, shared or changed routes.
+    if (r->state==PRE_ROUTE_ONLY && r->el==1 && r->first==0 && r->bank==0 &&
+        !r->peers && r->slot[0].smr==0x80000060 && !r->slot[0].route &&
+        r->id1==0x60000047 && (r->id0&255)==107 && r->cr==0x00290406) {
+        uint32_t a=0,b=0;
+        const volatile uint32_t *cb=LAPIS_GR0+0x80000/4;
+        h->reads++;
+        if (!LapisLoad(cb,&a) || a==UINT32_MAX) {
+            h->failed=0x80000;
+        } else {
+            PreRecord again;
+            pre_capture(&again,&in);
+            if (again.state!=PRE_ROUTE_ONLY || again.checksum!=r->checksum) {
+                r->state=PRE_CHANGED;
+            } else {
+                h->reads++;
+                if (!LapisLoad(cb,&b) || b==UINT32_MAX) h->failed=0x80000;
+                else if (a!=b) r->state=PRE_CHANGED;
+                else {
+                    r->ctl=a;
+                    r->state=(a&1)?PRE_TRANSLATED:PRE_DISABLED;
+                }
+            }
+            r->checksum=crc((const uint8_t *)r,sizeof(*r)-4);
+        }
+    }
     h->sum=pre_meta(h);
 }

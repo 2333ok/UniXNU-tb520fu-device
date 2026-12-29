@@ -20,6 +20,7 @@ for level in 1 2; do
         -cpu cortex-a72 -m 64 -nodefaults -display none -monitor none -serial stdio \
         -kernel "$out/sec.elf" > "$out/el$level.log" 2>"$out/el$level.err" || rc=$?
     [[ $rc == 124 ]]
+    grep -Fx 'CB0 GATES PASS' "$out/el$level.log"
     grep -Fx 'SYNC ABORT RECOVERED' "$out/el$level.log"
     grep -Fx "EL$level ROUTE ONLY PASS" "$out/el$level.log"
 done
@@ -39,6 +40,18 @@ timeout 22 "$tools/bin/qemu-system-aarch64" -M virt -cpu cortex-a72 -m 768 \
     -drive "file=$out/test.fat,if=none,id=h,format=raw,readonly=on" \
     -device virtio-blk-pci,drive=h,bootindex=1 > "$out/uefi.log" 2>"$out/uefi.err" || rc=$?
 [[ $rc == 124 ]]
-for marker in 'LAPIS PRESEC ROUTE_ONLY' 'Peers 00000001' 'Console record appended' 'LAPIS HOB CRC PASS'; do
+for marker in '128 SLOTS FULL PASS' '01 80001c01 00000003' 'READY' 'LAPIS PRESEC ROUTE_ONLY' 'Peers 00000001' 'Console record appended' 'LAPIS HOB CRC PASS'; do
     grep -F "$marker" "$out/uefi.log"
 done
+# Host negative controls. Only replace CPU register acquisition, retain actual policy.
+sed '/__asm__ volatile("mrs %0, CurrentEL"/,/sctlr_el2/c\    el=1; ctl=0;' \
+    "$fw/presec_board.c" > "$out/model.c"
+gcc -std=c11 -Wall -Wextra -Werror -no-pie -O1 -fsanitize=address,undefined \
+    -fno-sanitize-recover=all -DLAPIS_SIM_RAM -I"$build" -I"$fw" "$dir/cb0.c" \
+    "$out/model.c" "$fw/presec.c" -o "$out/policy"
+"$out/policy" > "$out/policy.bin"
+touch "$out/catalog.txt"
+epoch=$(awk '{print substr($3,1,length($3)-1)}' "$build/presec_epoch.h")
+python3 -B "$dir/../../scripts/read-presec.py" "$out/policy.bin" "$out/catalog.txt" --epoch "$epoch" --all-slots > "$out/policy.txt"
+grep -F 'SID60=TRANSLATED' "$out/policy.txt"
+[[ $(grep -c '^slot=' "$out/policy.txt") == 6 ]]

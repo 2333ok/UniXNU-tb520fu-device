@@ -394,7 +394,8 @@ flowchart TD
     R --> S[B-131 清理前采样与共享 CB 模拟通过]
     S --> T[B-132 EL1 和 EL2 独立诊断导出验证]
     T --> U[B-134 已实测 SID 0x60 路由到 CB0]
-    U --> K[尚缺二次引导时的 CPU 页表与 DMA 归属证据]
+    U --> V[B-135 CB0 与完整槽表诊断待实测]
+    V --> K[尚缺二次引导时的 CPU 页表与 DMA 归属证据]
     K --> I[获准后 验证板级只读 LU0 与独立 ESP]
     I --> J[另行授权后 验证安装和双系统启动]
 ```
@@ -661,3 +662,13 @@ python3 -B -m unittest discover -s "$t" -p 'test_dualboot*.py'
 **推导**　ID0 低字节 6b 对应 107 个槽。按当前两轮扫描每轮 5 个全局读、107 个 SMR 读、每个有效槽一个 S2CR 读，反推每轮 6 个有效槽。ID1 60000047 对应 4 KiB 页、128 页全局区和 71 个 CB。按现有模型 CB0 从 0x15080000 开始，恰在 XBL IORT 的 [0x15000000,0x15080000) 之外。不能凭 SEC 的 2 MiB 静态描述符推定该页可访问。套用 B-130 选择模型，精确 0x60 不命中显示保留项，原清理路径会使该路由失效。本轮未执行清理，未证明清理就是未发现 LU0 的唯一原因。
 
 **留存缺口**　屏显 Console record skipped。返回后 console-ramoops-0 为 2097140 字节，等于 2 MiB 减 12 字节头部。未找到 LPR2 标记或可恢复组。与满环保护一致，未记录当时的 sig、start、size，无法唯一判定拒绝分支。屏显仅支持上述摘要，无法重建其余五个槽。后续优先补充屏显全部有效槽和留存拒绝原因，保持满环不覆盖。
+
+### B-135 · CB0 启用位、全部有效槽和 console 拒绝原因（2026-12-29，待上机）
+
+独立镜像 `build/B135-verified/B135-presec.img`，1777664 字节，SHA-256 `bad100b64544c0a7ef33bf5c3588bf890cade6246d4ceffb595628a638d5a734`，Build c0ffa428。保留 B-133。仅临时引导，仍跳过原 SEC 清理，不接管或读写 UFS。
+
+- 复查存档 live.dtb，/soc/apps-smmu@15000000 的 reg 首段为 0x15000000 + 0x100000，覆盖按 B-134 ID1 和 Mu ArmSmmuDetachLib/SmmuIo.c 算出的 0x15080000。该地址超出 XBL IORT 声明的 0x80000 范围。Android 映射与 Mu 原清理使用的 CB 寻址支持这个候选，不能保证 SEC 时访问许可。首次探测有异步异常或总线挂起风险。
+- 仅 EL1、MMU 关闭、无全局故障、CR=00290406、ID1=60000047、107 槽、稳定唯一精确 slot0 SMR 80000060、S2CR 0、无共享时读取 CB0 SCTLR。只增读这一处 32 位地址，两次之间重扫 GR0 两轮。若仍有六个有效槽，预期共 474 次读。同步拒读或全一值保留路由并标 failed offset 00080000。前后不一致报 CHANGED。M=1 表示翻译使能，M=0 表示关闭。即便启用也不能证明 DMA 闲置、页表归属或独占许可。不读 TTBR，不写控制器。
+- 完整采样显示全部有效槽（十六进制槽号、SMR、S2CR），超过 16 项时每行四项。显示 console 原始 sig/start/size、剩余及所需字节。FULL、RING、SPACE、BAD_SIG、BOUNDS、FRAME 等分别拒绝，仍不覆盖旧日志。屏显约 8 秒，拍摄整屏后等返回 Android。离线解码在 B-133 命令基础上使用 --epoch 0xc0ffa428 --all-slots。目录中的静态客户名称仅作候选。
+
+复现使用 B-133 命令，将构建目录改为 B135-a、模拟目录 B135-final、打包目录 build/B135-verified。每次重新构建标记不同。FD SHA-256 为 be463b12b03fda7e4baee8c97772d5392a46cb04bcc34a5a44f7b0b74dc89506。主机 ASan/UBSan 故障注入覆盖拒读、控制位翻转、路由变化与掩码。QEMU EL1/2 验证 M=0/1、共享拒读、全一值、异常恢复与 EL2 跳过。AAVMF 检查 128 槽文本、满环不写、双槽输出、HOB CRC 和正常追加。Python 回归 50 项通过。镜像解包核验 SEC、同步向量、FD、DTB 和重启菜单通过，未在真机验证。

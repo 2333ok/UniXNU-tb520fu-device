@@ -46,7 +46,7 @@ static const LapisHandoff *findSample(const void *list, UINTN bound) {
 }
 
 static int render(const LapisHandoff *h, volatile Console *c, unsigned capacity) {
-    logText("TB520FU / PRE-SEC   SID 0060   GR0 only   /   Android menu in 8s\r\n");
+    logText("TB520FU / PRE-SEC   SID 0060   CB0 probe   /   Android menu in 8s\r\n");
     show("Build ",PRE_EPOCH);
     report.status=EFI_NOT_FOUND;
     if (!h) { logText("   NO HOB\r\n"); return 0; }
@@ -72,19 +72,37 @@ static int render(const LapisHandoff *h, volatile Console *c, unsigned capacity)
             show("\r\nSMR ",r->slot[r->first].smr); show("   S2CR ",r->slot[r->first].route);
             show("   display alias ",r->displayAlias);
             show("\r\nPeers ",r->peers); show("   Lanai display peers ",r->displayPeers);
-            unsigned printed=0;
-            for (unsigned i=0;i<PRE_GROUPS && printed<8;i++) {
-                PreSlot p=r->slot[i];
-                if (i==r->first || !(p.smr>>31) || (p.route&0x30000) ||
-                    (p.route&255)!=r->bank) continue;
-                show("\r\nPeer ",i); show("   SMR ",p.smr); show("   S2CR ",p.route);
-                printed++;
-            }
+        }
+        if (r->ctl!=UINT32_MAX) {
+            show("\r\nCB0 SCTLR ",r->ctl);
+            logText((r->ctl&1)?"   M=1":"   M=0");
+        } else logText(h->failed==0x80000?"\r\nCB0 READ FAILED":"\r\nCB0 NOT SAMPLED");
+        unsigned total=0,printed=0;
+        for (unsigned i=0;i<PRE_GROUPS;i++) total+=r->slot[i].smr>>31;
+        show("\r\nValid ",total);
+        logText("   SLOT SMR S2CR");
+        for (unsigned i=0;i<PRE_GROUPS;i++) {
+            PreSlot slot=r->slot[i];
+            if (!(slot.smr>>31)) continue;
+            char index[9]={0};
+            hex8(index,i);
+            logText(printed++%(total<=16?1:4)?"   ":"\r\n");
+            logText(index+6);
+            show(" ",slot.smr); show(" ",slot.route);
         }
         report.status=EFI_SUCCESS;
     }
-    logText("\r\nNo CB register reads. DMA ownership unknown.\r\n");
-    return pre_format(&envelope,r,PRE_EPOCH) && retain(c,capacity,&envelope);
+    logText("\r\nDMA ownership unknown.");
+    if (!pre_format(&envelope,r,PRE_EPOCH)) { logText(" FORMAT SKIP\r\n"); return 0; }
+    uint32_t sig=c->sig,start=c->start,n=c->size;
+    show("\r\nConsole sig ",sig); show(" start ",start); show(" size ",n);
+    show("\r\nFree ",n<=capacity?capacity-n:0); show(" need ",RECORD_TOTAL);
+    static const char *const reasons[]={"READY","BAD_SIG","BOUNDS","FULL","RING","SPACE","FRAME"};
+    enum LogGate gate=log_gate(sig,start,n,capacity,&envelope);
+    logText("   "); logText(reasons[gate]); logText("\r\n");
+    if (gate!=LOG_READY) return 0;
+    if (!retain(c,capacity,&envelope)) { logText("RECHECK FAILED\r\n"); return 0; }
+    return 1;
 }
 
 static int boardReport(void) {
