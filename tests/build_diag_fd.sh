@@ -6,7 +6,7 @@ dev=$(realpath "$1")
 out=$(realpath -m "$2")
 profile=diag
 if (( $# != 2 )); then
-    [[ $# == 4 && ( $3 == --stock-ufs-offline || $3 == --presec ) ]] || exit 2
+    [[ $# == 4 && ( $3 == --stock-ufs-offline || $3 == --presec || $3 == --warm-gpt ) ]] || exit 2
     profile=${3#--}
     root=$(realpath "$4")
     [[ $out == "$root"/build/tb520fu-dev/* && ! -e $out ]] || exit 2
@@ -33,13 +33,17 @@ git apply "$mu/Resources/MuPatches/Gic-Spurious.patch"
 export PACKAGES_PATH="$WORKSPACE/Platforms/Lenovo:$mu:$tree/package:$tree/drivers/DarwinBoot:$base:$mu/Common/Mu:$mu/Common/Mu_OEM_Sample:$mu/Silicon/Qualcomm:$mu/Silicon/Silicium:$mu/Silicium-ACPI:$mu/Silicium-ACPI/Platforms/Lenovo:$mu/Silicium-ACPI/Silicon/Qualcomm"
 if [[ $profile == stock-ufs-offline ]]; then
     python3 -B "$board/tests/stock_fv.py" prepare "$root"
-elif [[ $profile == presec ]]; then
+elif [[ $profile == presec || $profile == warm-gpt ]]; then
     python3 -B "$board/tests/presec/overlay.py" "$mu"
+fi
+extra_build=()
+if [[ $profile == warm-gpt ]]; then
+    extra_build+=(-D LAPIS_UFS_DIAGNOSTIC=1)
 fi
 build -p Platforms/Lenovo/tb520fuPkg/tb520fu.dsc -a AARCH64 -b DEBUG -t CLANGPDB -n 8 \
     -D FD_BASE=0xa7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=768 -D DEVICE_MODEL=0 \
     -D ENABLE_SECUREBOOT=0 -D MEMORY_PROTECTION=TRUE -D SHIP_MODE=FALSE \
-    -D BUILDID_STRING=tb520fu-$profile-dev -D LAPIS_BOOT_REPORT=1
+    -D BUILDID_STRING=tb520fu-$profile-dev -D LAPIS_BOOT_REPORT=1 "${extra_build[@]}"
 python3 - "$out" <<'PY'
 import hashlib
 import lzma

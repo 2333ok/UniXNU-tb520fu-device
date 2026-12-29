@@ -6,6 +6,9 @@
 #include "presec.c"
 #include "presec_board.h"
 #include "presec_log.h"
+#if defined(LAPIS_WARM_GPT) && defined(LAPIS_BOARD_RAMOOPS)
+#include "warm_gpt.h"
+#endif
 
 static EFI_SYSTEM_TABLE *sys;
 static EFI_BOOT_SERVICES *bs;
@@ -139,6 +142,118 @@ static int render(const LapisHandoff *h, volatile Console *c, unsigned capacity)
     return 1;
 }
 
+#if defined(LAPIS_WARM_GPT) && defined(LAPIS_BOARD_RAMOOPS)
+static uint32_t wg_mmio_r(UINTN base, uint32_t off) {
+    uint32_t v = *(volatile uint32_t *)(base + off);
+    __asm__ volatile("dsb sy" ::: "memory");
+    return v;
+}
+static void wg_mmio_w(UINTN base, uint32_t off, uint32_t v) {
+    *(volatile uint32_t *)(base + off) = v;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+static uint32_t wg_gcc_r(void *ctx, uint32_t off) { (void)ctx; return wg_mmio_r(0x00177000u, off); }
+static uint32_t wg_hci_r(void *ctx, uint32_t off) { (void)ctx; return wg_mmio_r(0x01d84000u, off); }
+static void wg_hci_w(void *ctx, uint32_t off, uint32_t v) { (void)ctx; wg_mmio_w(0x01d84000u, off, v); }
+static uint32_t wg_smmu_r(void *ctx, uint32_t off) { (void)ctx; return wg_mmio_r(0x15000000u, off); }
+static void wg_smmu_w(void *ctx, uint32_t off, uint32_t v) { (void)ctx; wg_mmio_w(0x15000000u, off, v); }
+static void wg_cache_clean(void *ctx, void *addr, uint32_t bytes) {
+    uint32_t line = *(uint32_t *)ctx;
+    uintptr_t p = (uintptr_t)addr & ~(uintptr_t)(line - 1u);
+    uintptr_t end = (uintptr_t)addr + bytes;
+    for (; p < end; p += line) __asm__ volatile("dc civac, %0" :: "r"(p) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+static void wg_cache_inv(void *ctx, void *addr, uint32_t bytes) {
+    uint32_t line = *(uint32_t *)ctx;
+    uintptr_t p = (uintptr_t)addr & ~(uintptr_t)(line - 1u);
+    uintptr_t end = (uintptr_t)addr + bytes;
+    for (; p < end; p += line) __asm__ volatile("dc ivac, %0" :: "r"(p) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+static void wg_delay(void *ctx, uint32_t us) { (void)ctx; bs->Stall(us); }
+static void show64(const char *key, UINT64 v) {
+    logText(key);
+    if (v >> 32) { show("", (UINT32)(v >> 32)); logText(":"); }
+    show("", (UINT32)v);
+}
+static int runWarmGpt(const LapisHandoff *h, volatile Console *c, unsigned capacity) {
+    const PreRecord *r = &h->record;
+    logText("TB520FU / WARM-GPT   READ-ONLY LUN0   /   Android menu in 8s\r\n");
+    show("Build ", PRE_EPOCH); show("   EL ", h->el); show("   CR ", r->cr);
+    show("   CB0 ", r->ctl);
+    show("\r\nPRE RING ", h->ufs.point[0].word[UTRLBA]);
+    show(" TM ", h->ufs.point[0].word[UTMRLBA]);
+    show(" RUN ", h->ufs.point[0].word[RUN]);
+    show(" DELTA ", h->ufs.changed);
+    int eligible = (r->state == PRE_DISABLED && r->ctl == 0x0a9f00e0u &&
+                    h->ufs.changed == 0u &&
+                    (h->ufs.point[0].state == U_RUNNING || h->ufs.point[0].state == U_STOPPED) &&
+                    h->ufs.point[1].state == h->ufs.point[0].state);
+    if (!eligible) {
+        logText("\r\nWARM GPT SKIPPED (presec gate)\r\n");
+        report.status = EFI_NOT_READY;
+    } else {
+        uint64_t ctr = 0;
+        __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+        uint32_t line = 4u << ((ctr >> 16) & 15u);
+        EFI_PHYSICAL_ADDRESS pages = (1ULL << 36) - 1ULL;
+        UINT8 *scratch = NULL;
+        if (line < 16u || line > 256u ||
+            EFI_ERROR(bs->AllocatePages(AllocateMaxAddress, EfiReservedMemoryType, 7, &pages)) ||
+            EFI_ERROR(bs->AllocatePool(EfiBootServicesData, WG_PAGE * (WG_TABLE_BLKS + 1u), (VOID **)&scratch))) {
+            logText("\r\nWARM GPT ALLOC FAILED\r\n");
+            report.status = EFI_OUT_OF_RESOURCES;
+        } else {
+            WarmOps ops = {
+                wg_gcc_r, wg_hci_r, wg_hci_w, wg_smmu_r, wg_smmu_w,
+                wg_cache_clean, wg_cache_inv, wg_delay, &line,
+                (uint64_t *)(uintptr_t)pages, (uint64_t)pages,
+                (uint8_t *)(uintptr_t)(pages + 4u * WG_PAGE), (uint64_t)(pages + 4u * WG_PAGE)
+            };
+            static WarmResult res;
+            wg_run(&ops, &res, scratch);
+            bs->FreePool(scratch);
+            if (res.teardown_ok && !res.poisoned) bs->FreePages(pages, 7);
+            logText("\r\nWARM "); logText(res.ok ? "PASS" : "FAIL");
+            logText(" stage="); logText(res.stage ? res.stage : "?");
+            logText(res.teardown_ok ? " TD=OK" : " TD=FAIL");
+            show(" slot=", res.smmu_slot); show(" cb=", res.smmu_bank);
+            show("\r\nFSR ", res.smmu_fsr); show(" GFSR ", res.smmu_gfsr);
+            show(" PWR ", res.pwr_mode); show("->", res.pwr_after);
+            if (res.sense_key != UINT32_MAX) {
+                show(" SK ", res.sense_key); show(" ASC ", res.sense_asc); show(" Q ", res.sense_ascq);
+            }
+            show("\r\nCAP10 last=", res.last_lba); show(" blk=", res.block_bytes);
+            logText(res.pmbr_ok ? " PMBR=OK" : " PMBR=NO");
+            logText(res.gpt1_ok ? " GPT1=OK" : " GPT1=NO");
+            logText(res.entries_ok ? " ARR=OK" : " ARR=NO");
+            logText(res.gpt2_ok ? " GPT2=OK" : " GPT2=NO");
+            if (res.gpt1_ok) {
+                show("\r\nGPT ent=", res.gpt_entries); show(" esz=", res.gpt_entry_size);
+                show(" active=", res.active_parts); show(" crc=", res.gpt_arr_crc);
+                show64(" usable=", res.gpt_first_usable); show64("..", res.gpt_last_usable);
+            }
+            for (uint32_t i = 0; i < res.shown_parts; i++) {
+                logText(i % 2 ? "   " : "\r\n");
+                logText(res.parts[i].name);
+                show64(" ", res.parts[i].first);
+                show64("..", res.parts[i].last);
+            }
+            logText("\r\n");
+            report.status = (res.ok && res.teardown_ok) ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+        }
+    }
+    uint32_t sig = c->sig, start = c->start, n = c->size;
+    show("Console sig ", sig); show(" start ", start); show(" size ", n);
+    static const char *const reasons[] = {"READY","BAD_SIG","BOUNDS","FULL","RING","SPACE","FRAME"};
+    enum LogGate gate = log_gate(sig, start, n, capacity, &report);
+    logText(" "); logText(reasons[gate]); logText("\r\n");
+    if (gate != LOG_READY) return 0;
+    return retain(c, capacity, &report);
+}
+#endif
+
 static int boardReport(void) {
     EFI_GUID hob=HOB_LIST_GUID;
     const void *list=NULL;
@@ -146,7 +261,15 @@ static int boardReport(void) {
         EFI_CONFIGURATION_TABLE *t=sys->ConfigurationTable+i;
         if (equalGuid(&t->VendorGuid,&hob)) { list=t->VendorTable; break; }
     }
-#ifdef LAPIS_BOARD_RAMOOPS
+#if defined(LAPIS_WARM_GPT) && defined(LAPIS_BOARD_RAMOOPS)
+    const LapisHandoff *h = findSample(list, 0x200000);
+    if (!h || !pre_valid(&h->record) || h->version != 3 ||
+        h->ufs.sum != crc((const uint8_t *)&h->ufs, sizeof(h->ufs) - 4) ||
+        h->sum != pre_meta(h) || (h->record.epoch && h->record.epoch != PRE_EPOCH)) {
+        return render(h, (volatile Console *)(UINTN)0xa2000000, 0x200000 - sizeof(Console));
+    }
+    return runWarmGpt(h, (volatile Console *)(UINTN)0xa2000000, 0x200000 - sizeof(Console));
+#elif defined(LAPIS_BOARD_RAMOOPS)
     return render(findSample(list,0x200000),(volatile Console *)(UINTN)0xa2000000,
                   0x200000-sizeof(Console));
 #else

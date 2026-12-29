@@ -11,9 +11,12 @@ flags=(-target aarch64-pc-windows-msvc -Wall -Wextra -Werror -Oz -ffreestanding
 sed '/^#include "GraphicsConsole.h"/c#include <Uefi.h>\n#include <Uefi/UefiInternalFormRepresentation.h>' \
     "$base/MdeModulePkg/Universal/Console/GraphicsConsoleDxe/LaffStd.c" > "$out/font.c"
 clang-18 "${flags[@]}" -c "$out/font.c" -o "$out/font.obj"
-if [[ ${3:-} == presec ]]; then
+if [[ ${3:-} == presec || ${3:-} == warm-gpt ]]; then
     python3 -c 'import secrets; print("#define PRE_EPOCH",hex(secrets.randbelow(0xfffffffe)+1)+"u")' > "$out/presec_epoch.h"
     flags+=(-DLAPIS_PRESEC -I"$out")
+    if [[ ${3:-} == warm-gpt ]]; then
+        flags+=(-DLAPIS_WARM_GPT)
+    fi
 fi
 for name in Report VmReport; do
     extra=()

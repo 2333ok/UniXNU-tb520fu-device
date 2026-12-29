@@ -11,6 +11,8 @@ mkdir "$out"
 tools=$PWD/build/B112/tools/usr
 gcc -std=c11 -Wall -Wextra -Werror -O1 -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all -I"$fw" "$dir/hci.c" -o "$out/hci"
 "$out/hci"
+gcc -std=c11 -Wall -Wextra -Werror -O1 -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all -I"$fw" "$dir/warm_gpt_test.c" -o "$out/warm_gpt_test"
+"$out/warm_gpt_test"
 flags=(-Oz -ffreestanding -mgeneral-regs-only -mstrict-align -fno-stack-protector -Wall -Wextra -Werror -I"$build" -I"$fw")
 clang-18 -target aarch64-none-elf "${flags[@]}" -DLAPIS_SIM_RAM -nostdlib -fuse-ld=lld-18 \
     -Wl,-T,"$dir/virt.ld" "$dir/vectors.S" "$dir/board.c" "$fw/presec_board.c" "$fw/presec.c" -o "$out/sec.elf"

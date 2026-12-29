@@ -35,6 +35,11 @@
 
 !include LanaiPkg/LanaiPkg.dsc.inc
 
+!ifdef $(LAPIS_UFS_DIAGNOSTIC)
+[BuildOptions]
+  *_*_*_CC_FLAGS = -DLAPIS_UFS_DIAGNOSTIC
+!endif
+
 [PcdsFixedAtBuild]
   gArmTokenSpaceGuid.PcdSystemMemoryBase|0x80000000
   gArmPlatformTokenSpaceGuid.PcdCPUCoresStackBase|0xA760D000
