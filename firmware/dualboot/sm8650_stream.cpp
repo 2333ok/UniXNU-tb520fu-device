@@ -19,7 +19,7 @@ extern "C" int mapStream(uint64_t phys) {
         for (unsigned i=0; i<16384; i+=64)
             __asm__ volatile("dc civac, %0" :: "r"(phys+i) : "memory");
         __asm__ volatile("dsb sy" ::: "memory");
-    });
+    },18u);
 }
 extern "C" int unmapStream(void) {
     return detach(stream,read32,write32);

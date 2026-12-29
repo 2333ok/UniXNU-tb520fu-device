@@ -4,7 +4,7 @@
 #pragma once
 #include <stdint.h>
 
-enum { UFS_FATAL = 0x71880, UFS_PAGE = 4096, UFS_LAST = 60884991 };
+enum { UFS_FATAL = 0x71880, UFS_PAGE = 4096, UFS_LAST = 60884991, UFS_MAX_BLOCKS = 16 };
 typedef struct {
     uint8_t *cpu;
     uint64_t bus;
@@ -111,6 +111,67 @@ static enum UfsResult capacityCheck(UfsQueue *u) {
     be32(expected+4,UFS_PAGE);
     for (int i = 0; i < 8; i++) if (actual[i] != expected[i]) return UfsInvalid;
     return UfsOk;
+}
+
+static inline enum UfsResult issueBlocks(UfsQueue *u, uint32_t lba, uint16_t blocks) {
+    if (u->poisoned || !u->cpu || !u->bus || !blocks || blocks > UFS_MAX_BLOCKS ||
+        u->bus > UINT64_MAX - (uint64_t)(2u + blocks) * UFS_PAGE + 1u ||
+        ((uintptr_t)u->cpu | u->bus) % UFS_PAGE || lba > UFS_LAST ||
+        (uint32_t)(blocks - 1u) > UFS_LAST - lba) return UfsInvalid;
+    if (!idle(u) || !bits(u,0x60,1,1) ||
+        !bits(u,0x50,~0u,(uint32_t)u->bus) || !bits(u,0x54,~0u,u->bus>>32))
+        return UfsFailed;
+    uint32_t *t = (void *)u->cpu, *c = t+1024;
+    uint8_t *q = u->cpu+4096;
+    uint64_t command = u->bus+4096, data = u->bus+8192;
+    uint32_t len = (uint32_t)blocks * UFS_PAGE;
+    for (unsigned i = 0; i < 2048; i++) t[i] = 0;
+    t[0] = 0x15000000;
+    t[2] = 15;
+    t[4] = (uint32_t)command;
+    t[5] = command>>32;
+    t[6] = (32<<16)|16;
+    t[7] = (64<<16)|1;
+    c[64] = (uint32_t)data;
+    c[65] = data>>32;
+    c[67] = len-1;
+    q[0] = 1;
+    q[1] = 0x40;
+    be32(q+12,len);
+    q[16] = 0x28;
+    be32(q+18,lba);
+    q[23] = (uint8_t)(blocks >> 8);
+    q[24] = (uint8_t)(blocks & 0xffu);
+    u->sync(1);
+    u->poisoned = 1;
+    if (!u->put(0x58,1)) return UfsFailed;
+    for (unsigned i = 0; i < 10000; i++) {
+        uint32_t db;
+        if (!u->get(0x58,&db) || (db & ~1u)) return UfsFailed;
+        if (!db) {
+            u->sync(0);
+            if (!idle(u) || (t[2]&255)) return UfsFailed;
+            u->poisoned = 0;
+            return response(q+128);
+        }
+        u->delay(100);
+    }
+    return UfsTimeout;
+}
+
+static inline enum UfsResult transferBlocks(UfsQueue *u, uint32_t lba, uint16_t blocks, void *dst) {
+    if (!dst || !blocks || blocks > UFS_MAX_BLOCKS) return UfsInvalid;
+    enum UfsResult r = issueBlocks(u,lba,blocks);
+    if (r == UfsAttention) {
+        u->delay(10000);
+        r = issueBlocks(u,lba,blocks);
+    }
+    if (r == UfsOk) {
+        uint8_t *out = dst;
+        uint32_t bytes = (uint32_t)blocks * UFS_PAGE;
+        for (uint32_t i = 0; i < bytes; i++) out[i] = u->cpu[8192+i];
+    }
+    return r;
 }
 
 static inline enum UfsResult submitNoData(UfsQueue *u) {

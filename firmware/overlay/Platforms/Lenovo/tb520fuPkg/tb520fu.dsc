@@ -40,6 +40,11 @@
   *_*_*_CC_FLAGS = -DLAPIS_UFS_DIAGNOSTIC
 !endif
 
+!if $(TB520FU_ENABLE_UFS) != 0
+[BuildOptions]
+  *_*_*_CC_FLAGS = -DLAPIS_EXCLUSIVE_WARM
+!endif
+
 [PcdsFixedAtBuild]
   gArmTokenSpaceGuid.PcdSystemMemoryBase|0x80000000
   gArmPlatformTokenSpaceGuid.PcdCPUCoresStackBase|0xA760D000
@@ -75,3 +80,7 @@
   DarwinBootPkg/Driver/DarwinBoot.inf
   # Source-only PMIC status reads (SPMI v7 observer only); no vendor init chain.
   tb520fuPkg/Drivers/Tb520fuKeyInputDxe/Tb520fuKeyInputDxe.inf
+!if $(TB520FU_ENABLE_UFS) != 0
+  # Read-only SM8650 UFS 4.0 LUN 0 dualboot ESP driver (QHEE-safe teardown).
+  tb520fuPkg/Drivers/LapisUfsDxe/LapisUfsDxe.inf
+!endif

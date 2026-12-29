@@ -49,6 +49,7 @@ static int suitable(EFI_BLOCK_IO_MEDIA *m) {
 
 #else
 extern int warmRead(UINT32 lba, VOID *dst);
+extern int warmReadBlocks(UINT32 lba, UINT16 blocks, VOID *dst);
 extern EFI_STATUS warmStart(EFI_HANDLE image, EFI_BOOT_SERVICES *bs);
 extern EFI_STATUS warmAbort(void);
 #endif
@@ -76,8 +77,21 @@ static EFI_STATUS EFIAPI readSlice(EFI_BLOCK_IO_PROTOCOL *io, UINT32 mid, EFI_LB
     if (bytes % BLOCK) return EFI_BAD_BUFFER_SIZE;
     if (!bytes) return EFI_SUCCESS;
     if (!buf || !fits(&slice,lba,bytes/BLOCK)) return EFI_INVALID_PARAMETER;
+#ifdef LAPIS_EXCLUSIVE_WARM
+    UINTN rem = bytes / BLOCK;
+    UINT32 cur = (UINT32)(slice.first + lba);
+    UINT8 *out = (UINT8 *)buf;
+    while (rem) {
+        UINT16 n = rem > 16u ? 16u : (UINT16)rem;
+        if (!warmReadBlocks(cur,n,out)) return EFI_DEVICE_ERROR;
+        cur += n;
+        out += (UINTN)n * BLOCK;
+        rem -= n;
+    }
+#else
     for (UINTN off = 0; off < bytes; off += BLOCK)
         if (!sector(slice.first+lba+off/BLOCK,(UINT8 *)buf+off)) return EFI_DEVICE_ERROR;
+#endif
     return EFI_SUCCESS;
 }
 

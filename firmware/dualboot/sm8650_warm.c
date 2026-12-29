@@ -34,7 +34,7 @@ static int put(UINT32 off, UINT32 v) {
     return 1;
 }
 static void syncDma(int before) {
-    for (UINTN i=pages+16384; i<pages+28672; i+=cacheLine) {
+    for (UINTN i=pages+16384; i<pages+22u*4096u; i+=cacheLine) {
         if (before) __asm__ volatile("dc civac, %0" :: "r"(i) : "memory");
         else __asm__ volatile("dc ivac, %0" :: "r"(i) : "memory");
     }
@@ -53,18 +53,22 @@ static void EFIAPI leave(EFI_EVENT event, VOID *ctx) {
     if (online) stop();
 }
 
-int warmRead(UINT32 lba, VOID *dst) {
+int warmReadBlocks(UINT32 lba, UINT16 blocks, VOID *dst) {
     if (!online || !clocks(gcc)) return 0;
     EFI_TPL old = services->RaiseTPL(TPL_NOTIFY);
-    int ok = transfer(&u,0,lba,dst) == UfsOk;
+    int ok = transferBlocks(&u,lba,blocks,dst) == UfsOk;
     services->RestoreTPL(old);
     return ok;
+}
+
+int warmRead(UINT32 lba, VOID *dst) {
+    return warmReadBlocks(lba,1,dst);
 }
 
 EFI_STATUS warmAbort(void) {
     services->CloseEvent(exitEvent);
     if (!stop()) return EFI_DEVICE_ERROR;
-    services->FreePages(pages,7);
+    services->FreePages(pages,22);
     return EFI_SUCCESS;
 }
 
@@ -84,11 +88,11 @@ EFI_STATUS warmStart(EFI_HANDLE image, EFI_BOOT_SERVICES *bs) {
     if (cacheLine < 16u || cacheLine > 256u || !clocks(gcc) || !warm(&u)) return EFI_NOT_READY;
     services = bs;
     pages = (1ULL<<36)-1;
-    EFI_STATUS s = bs->AllocatePages(AllocateMaxAddress,EfiReservedMemoryType,7,&pages);
+    EFI_STATUS s = bs->AllocatePages(AllocateMaxAddress,EfiReservedMemoryType,22,&pages);
     if (EFI_ERROR(s)) return s;
     s = bs->CreateEvent(EVT_SIGNAL_EXIT_BOOT_SERVICES,TPL_NOTIFY,leave,NULL,&exitEvent);
     if (EFI_ERROR(s)) {
-        bs->FreePages(pages,7);
+        bs->FreePages(pages,22);
         return s;
     }
     u.cpu = (void *)(pages+16384);

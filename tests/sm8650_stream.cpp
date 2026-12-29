@@ -58,10 +58,13 @@ int main() {
     assert(get(128u*4096u) == 0x0a9f00e0u);
 
     // 2. Detached SMR[0] path (exact LanaiPkg ArmSmmuDetach post-state on HA2437CC B-143:
-    //    SMR0=0x00000060 VALID=0, S2CR0=0x00020000): allocates slot 0, clears SMR0 & restores S2CR0 on detach.
+    //    SMR0=0x00000060 VALID=0, S2CR0=0x00020000) with 18 DMA pages (64 KiB bounce buffer).
     regs[0x800/4] = 0x00000060u;
     regs[0xc00/4] = 0x00020000u;
-    assert(start() && s.armed && s.slot == 0 && s.bank == 70);
+    assert(attach(s,table,0x120000000ULL,get,set,[&](){clean=true;},18u) && s.armed && s.slot == 0 && s.bank == 70);
+    for (unsigned i=0; i<18; i++)
+        assert(table[1536+i] == ((0x120004000ULL + i*4096ULL) | 0x743ULL | (3ULL<<53)));
+    assert(table[1536+18] == 0);
     assert(get(0x800) == 0x80000060u && get(0xc00) == 70u);
     assert(detach(s,get,set) && !s.cb && get(0x800) == 0u && get(0xc00) == 0x00020000u);
 

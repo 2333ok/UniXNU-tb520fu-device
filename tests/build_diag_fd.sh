@@ -6,7 +6,7 @@ dev=$(realpath "$1")
 out=$(realpath -m "$2")
 profile=diag
 if (( $# != 2 )); then
-    [[ $# == 4 && ( $3 == --stock-ufs-offline || $3 == --presec || $3 == --warm-gpt || $3 == --warm-std ) ]] || exit 2
+    [[ $# == 4 && ( $3 == --stock-ufs-offline || $3 == --presec || $3 == --warm-gpt || $3 == --warm-std || $3 == --dualboot-dxe ) ]] || exit 2
     profile=${3#--}
     root=$(realpath "$4")
     [[ $out == "$root"/build/tb520fu-dev/* && ! -e $out ]] || exit 2
@@ -39,6 +39,8 @@ fi
 extra_build=()
 if [[ $profile == warm-gpt || $profile == warm-std ]]; then
     extra_build+=(-D LAPIS_UFS_DIAGNOSTIC=1)
+elif [[ $profile == dualboot-dxe ]]; then
+    extra_build+=(-D TB520FU_ENABLE_UFS=1)
 fi
 build -p Platforms/Lenovo/tb520fuPkg/tb520fu.dsc -a AARCH64 -b DEBUG -t CLANGPDB -n 8 \
     -D FD_BASE=0xa7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=768 -D DEVICE_MODEL=0 \

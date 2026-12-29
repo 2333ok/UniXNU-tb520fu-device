@@ -4,7 +4,7 @@
 #include <string.h>
 #include "../firmware/dualboot/sm8650_queue.h"
 
-static uint8_t mem[12288] __attribute__((aligned(4096)));
+static uint8_t mem[18 * 4096] __attribute__((aligned(4096)));
 static uint32_t regs[256], clk[64], submits, writes, waited;
 enum Mode { GOOD, ATTENTION, SLEEP, SHORT, TIMEOUT, BAD_OCS, WRONG_TAG, BAD_SIZE };
 static enum Mode mode;
@@ -49,9 +49,12 @@ static int put(uint32_t off, uint32_t value) {
         be32(mem+8192,UFS_LAST);
         be32(mem+8196,mode == BAD_SIZE ? 512 : 4096);
     } else {
-        assert(q[16] == 0x28 && q[24] == 1 && q[14] == 16 && c[67] == 4095);
-        assert(!memcmp(q+18,"\x03\xa1\x07\xff",4));
-        mem[8192] = 0xaa;
+        uint16_t blks = ((uint16_t)q[23] << 8) | q[24];
+        uint32_t expectedBytes = (uint32_t)blks * 4096u;
+        assert(q[16] == 0x28 && blks >= 1 && blks <= UFS_MAX_BLOCKS && c[67] == expectedBytes - 1u);
+        uint32_t reqBytes = ((uint32_t)q[12] << 24) | ((uint32_t)q[13] << 16) | ((uint32_t)q[14] << 8) | q[15];
+        assert(reqBytes == expectedBytes);
+        for (uint16_t b = 0; b < blks; b++) mem[8192 + b * 4096] = (uint8_t)(0xaa + b);
     }
     r[0] = 0x21;
     if (mode == SLEEP || mode == ATTENTION) {
@@ -103,10 +106,14 @@ int main(void) {
     assert(beginList(&u,&saved) && regs[0x60/4] == 1 && regs[0x20/4] == 0);
     assert(ufsNop(&u) == UfsOk);
     assert(pwrMode == 0x33 && ufsWakeActive(&u) == UfsOk && pwrMode == 0x11);
-    uint8_t data[4096] = {0};
+    uint8_t data[16 * 4096] = {0};
     assert(transfer(&u,0,UFS_LAST+1,data) == UfsInvalid);
     assert(capacityCheck(&u) == UfsOk);
     assert(transfer(&u,0,UFS_LAST,data) == UfsOk && data[0] == 0xaa);
+    assert(transferBlocks(&u,0,0,data) == UfsInvalid);
+    assert(transferBlocks(&u,0,17,data) == UfsInvalid);
+    assert(transferBlocks(&u,UFS_LAST,2,data) == UfsInvalid);
+    assert(transferBlocks(&u,0,16,data) == UfsOk && data[0] == 0xaa && data[15*4096] == (uint8_t)(0xaa + 15));
     mode = BAD_SIZE;
     assert(capacityCheck(&u) == UfsInvalid);
     mode = ATTENTION;

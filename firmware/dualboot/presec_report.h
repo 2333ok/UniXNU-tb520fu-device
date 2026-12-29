@@ -9,6 +9,9 @@
 #if defined(LAPIS_WARM_GPT) && defined(LAPIS_BOARD_RAMOOPS)
 #include "warm_gpt.h"
 #endif
+#if defined(LAPIS_DUALBOOT_DXE) && defined(LAPIS_BOARD_RAMOOPS)
+#include "../overlay/Platforms/Lenovo/tb520fuPkg/Drivers/LapisUfsDxe/LapisUfsStatus.h"
+#endif
 
 static EFI_SYSTEM_TABLE *sys;
 static EFI_BOOT_SERVICES *bs;
@@ -263,8 +266,58 @@ static int runWarmGpt(const LapisHandoff *h, volatile Console *c, unsigned capac
 }
 #endif
 
+#if defined(LAPIS_DUALBOOT_DXE) && defined(LAPIS_BOARD_RAMOOPS)
+static int runDualbootDxeReport(volatile Console *c, unsigned capacity) {
+    (void)findSample; (void)render; (void)envelope;
+    logText("TB520FU / DUALBOOT LapisUfsDxe (IN-FV APRIORI)   /   Android menu in 8s\r\n");
+    show("Build ", PRE_EPOCH);
+    EFI_GUID key = LAPIS_UFS_STATUS_GUID;
+    const LAPIS_UFS_STATUS *st = NULL;
+    for (UINTN i = 0; i < sys->NumberOfTableEntries; i++) {
+        EFI_CONFIGURATION_TABLE *t = sys->ConfigurationTable + i;
+        if (equalGuid(&t->VendorGuid, &key)) { st = t->VendorTable; break; }
+    }
+    if (!st || st->Magic != LAPIS_UFS_STATUS_MAGIC || st->Version != LAPIS_UFS_STATUS_VERSION) {
+        logText("\r\nDXE STATUS MISSING OR INVALID\r\n");
+        report.status = EFI_NOT_FOUND;
+    } else {
+        show("   SMR0 ", st->Smr0); show("   S2CR0 ", st->S2cr0); show("   CR0 ", st->Cr0);
+        logText("\r\nDXE "); logText(st->Ok ? "PASS" : "FAIL");
+        logText(" stage="); logText(st->Stage[0] ? st->Stage : "?");
+        logText(st->TeardownOk ? " TD=OK" : " TD=NO");
+        logText(st->MultiReadOk ? " MULTI16=OK" : " MULTI16=NO");
+        logText(st->EspFound ? " ESP=YES" : " ESP=NO");
+        logText(st->Published ? " PUB=YES" : " PUB=NO");
+        show("\r\nslot=", st->SmmuSlot); show(" cb=", st->SmmuBank);
+        show(" FSR=", st->Fsr); show(" GFSR=", st->Gfsr);
+        show(" PWR=", st->PwrBefore); show("->", st->PwrAfter);
+        show("\r\nCAP10 last=", st->LastLba); show(" blk=", st->BlockBytes);
+        logText(st->PmbrOk ? " PMBR=OK" : " PMBR=NO");
+        logText(st->Gpt1Ok ? " GPT1=OK" : " GPT1=NO");
+        logText(st->ArrOk ? " ARR=OK" : " ARR=NO");
+        logText(st->Gpt2Ok ? " GPT2=OK" : " GPT2=NO");
+        show("\r\nGPT ent=", st->GptEntries); show(" esz=", st->GptEntrySize);
+        show(" active=", st->ActiveParts); show(" crc=", st->GptArrCrc);
+        if (st->EspFound) {
+            show("\r\nESP first=", st->EspFirst); show(" count=", st->EspCount);
+        }
+        logText("\r\n");
+        report.status = st->Ok ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+    }
+    uint32_t sig = c->sig, start = c->start, n = c->size;
+    show("Console sig ", sig); show(" start ", start); show(" size ", n);
+    static const char *const reasons[] = {"READY","BAD_SIG","BOUNDS","FULL","RING","SPACE","FRAME"};
+    enum LogGate gate = log_gate(sig, start, n, capacity, &report);
+    logText(" "); logText(reasons[gate]); logText("\r\n");
+    if (gate != LOG_READY) return 0;
+    return retain(c, capacity, &report);
+}
+#endif
+
 static int boardReport(void) {
-#if defined(LAPIS_WARM_STD) && defined(LAPIS_BOARD_RAMOOPS)
+#if defined(LAPIS_DUALBOOT_DXE) && defined(LAPIS_BOARD_RAMOOPS)
+    return runDualbootDxeReport((volatile Console *)(UINTN)0xa2000000, 0x200000 - sizeof(Console));
+#elif defined(LAPIS_WARM_STD) && defined(LAPIS_BOARD_RAMOOPS)
     (void)findSample; (void)render; (void)envelope;
     return runWarmGpt(NULL, (volatile Console *)(UINTN)0xa2000000, 0x200000 - sizeof(Console));
 #else

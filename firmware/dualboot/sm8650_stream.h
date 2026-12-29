@@ -42,15 +42,17 @@ static bool detach(LapisStream &s, Read get, Write set) {
     return true;
 }
 
-// 4-page dual-root L0/L1/L2/L3 table (16 KiB) mapping only 3 private DMA pages
-// at IOVA 1 GiB (0x40000000). Page tables themselves are never DMA-accessible.
+// 4-page dual-root L0/L1/L2/L3 table (16 KiB) mapping only private DMA pages
+// (default 3, up to 512) at IOVA 1 GiB (0x40000000). Page tables themselves are never DMA-accessible.
 template <class Read, class Write, class Clean>
-static bool attach(LapisStream &s, uint64_t *table, uint64_t phys, Read get, Write set, Clean clean) {
+static bool attach(LapisStream &s, uint64_t *table, uint64_t phys, Read get, Write set, Clean clean,
+                   unsigned dmaPages = 3u) {
     if ((get(0) & 0x409u) != 0x400u) return false;
     uint32_t id0 = get(0x20), id1 = get(0x24), id2 = get(0x28);
     unsigned count = id0 & 255u, banks = id1 & 255u;
     unsigned pages = 2u << ((id1 >> 28) & 7u);
-    if (s.cb || !table || !phys || (phys & 4095u) || phys > (1ULL<<36)-7*4096 ||
+    if (s.cb || !table || !phys || (phys & 4095u) || dmaPages < 3u || dmaPages > 512u ||
+        phys > (1ULL<<36)-(4u+dmaPages)*4096ULL ||
         !(id0 & (1u<<27)) || !(id0 & (1u<<30)) || !(id2 & (1u<<12)) ||
         (id2 & 15u) != 1u || !count || count > 128u || (id1 >> 31) ||
         banks < 2u || banks > 128u || (pages + banks) * 4096u > 0xd0000u) return false;
@@ -102,8 +104,8 @@ static bool attach(LapisStream &s, uint64_t *table, uint64_t phys, Read get, Wri
     table[0] = (phys + 4096) | 3ULL;
     table[1] = table[512 + 1] = (phys + 8192) | 3ULL;
     table[1024] = (phys + 12288) | 3ULL;
-    for (unsigned i = 0; i < 3; i++)
-        table[1536 + i] = (phys + (4 + i) * 4096ULL) | 0x743ULL | (3ULL << 53);
+    for (unsigned i = 0; i < dmaPages; i++)
+        table[1536 + i] = (phys + (4u + i) * 4096ULL) | 0x743ULL | (3ULL << 53);
     clean();
 
     s.slot = slot;

@@ -20,6 +20,9 @@ APRIORI DXE {
   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
 
   INF FatPkg/EnhancedFatDxe/Fat.inf
+!if $(TB520FU_ENABLE_UFS) != 0
+  INF tb520fuPkg/Drivers/LapisUfsDxe/LapisUfsDxe.inf
+!endif
 
   INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
 
