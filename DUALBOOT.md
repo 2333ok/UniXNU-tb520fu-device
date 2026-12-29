@@ -859,3 +859,22 @@ python3 -B "$D/scripts/read-presec.py" after.bin "$B/B132-verified/check/host.tx
 - **双系统真机验收通过**：
   - **macOS 27.3 路径**：解锁警告 / Lenovo Logo 出现后按住 **音量+** 或 **音量-** → Stage 0 跳转 `BootShim` + 正式 RELEASE `LapisUfsDxe` 挂载真实 UFS 4.0 `macos_esp` → 显示 `2944×1840` `TB520FU DUALBOOT` 图形菜单（存档于 `build/B147-install/menu_screen.jpg`）→ 选 `2 macOS 27.3` 后经 64 KiB 多块只读加载、`ExitBootServices` 干净停机与 XNU `ShengUfs` 双分区（`macos`/`macos_data`）交接，**直接进入 macOS 27.3 登录界面**（正式 RELEASE 版无 `DEBUG` 屏显白字）。
   - **PixelOS Android 路径**：不按任何键正常启动，Stage 0 零延迟直通原 PixelOS 内核，**正常进入 PixelOS Android 系统**（新 48 GiB `userdata`）。用户确认两个系统均已进入且满意当前按键与引导体验。本地提交，未推送。
+
+### B-148 · 开机默认图形选择菜单（PMK8550 SDAM2 一次性标记）与 Recovery / Fastboot / EDL (9008) 全部实机验收通过（2026-12-29）
+
+根据用户要求，将双系统体验升级为**开机默认自动进入 `2944×1840` `TB520FU DUALBOOT` 图形菜单**（无需卡时机按音量键），并在菜单新增 **Reboot to Recovery**、**Reboot to Fastboot** 与带二次确认的 **Reboot to EDL (9008)** 三个运维入口（共 6 项：`Android`、`macOS 27.3`、`Reboot to Recovery`、`Reboot to Fastboot`、`Reboot to EDL (9008)`、`Shut Down`）。
+
+- **PMK8550 SDAM2 跨重启一次性标记与防循环机制**：
+  - 参照 `onepluspad-2pro-macos` 并核对 `live.dts`（`pmk8550@0/sdam@7100`，PPID `0x071`，EE 0 写归属，`SPMI_CHNL=0x0C500000`），选用原厂未占用的 2 字节空闲槽位 `0x50..0x51`，以反码配对 `[0x01, 0xFE]` 表示一次性直进 Android/Recovery（写时先写反码再写值，清零时先清值再清反码，每次均回读校验）。
+  - `stage0_meta.h` / `stage0.c` / `lapis-stage0-hook.py` 默认启用 `LAPIS_STAGE0_FLAG_DEFAULT_MENU`（保留 `--key-trigger` 兼容旧模式）：正常开机默认进入 UEFI 菜单；读到 `[0x01, 0xFE]` 时立即清零并直通 Android 内核；若 SDAM2 不可达则安全回退按键触发，绝不死循环。
+  - `stage0_fdt.h` 新增零 `.rodata` 的 Android 14 `initrd` 尾部 `#BOOTCONFIG\n` 校验解析（校验魔数与累加和），识别 `androidboot.mode=recovery/charger/charging` 自动直通 Android（实机 ADB `getprop` 证实 TB520FU 正常启动默认带 `ro.boot.force_normal_boot=0`，故不将其作为 Recovery 判据）。
+- **Recovery / Fastboot / EDL (9008) 实机硬件机制（`LapisReboot.efi` + `LapisUfsDxe` `LapisResetNotify`）**：
+  - 新增 `tb520fuPkg/Applications/LapisReboot/`（仅 `2,560` B 纯 ARM64 EFI 应用），由 `unixnu.toml` `type = "efi"` 调用，向 `gRT->ResetSystem(EfiResetPlatformSpecific, ...)` 传递 `recovery` / `fastboot` / `edl` 标签；所有硬件操作统一收敛于 `LapisUfsDxe.c` 的 `LapisResetNotify`（且在任意重启/关机前干净停 UFS）。
+  - **`Android`**（`action = "reset"`）：写入 SDAM2 `0x50..0x51 = [0x01, 0xFE]` → 重启后 Stage 0 消费并直进 Android。
+  - **`Reboot to Recovery`**：经反汇编 `abl.elf` 证实 `SDAM2 0x48` bits `<1 7> = 0x01` 置位 `BootIntoRecovery=1` 后，Android 14 A/B GKI 仍通过 `boot_b` 启动 Recovery（`Booting into Recovery Mode via Boot`）；因此同时写入 SDAM2 `0x48 = 0x01` 与一次性直通标记 `0x50..0x51 = [0x01, 0xFE]`，直接进入 PixelOS Recovery。
+  - **`Reboot to Fastboot`**：清零 `0x50..0x51` 并写入 `SDAM2 0x48` bits `<1 7> = 0x02`（`mode-bootloader`），重启直进 ABL `fastboot`。
+  - **`Reboot to EDL (9008)`**：菜单配置 `confirm` 二次确认防误触；经核对本机 `uefi_b.img` `uefiplat.cfg`（`DloadCookieAddr = 0x01FD9000`、`DloadCookieValue = 0x10`）与 `live.dts`（`qcom,dload-mode = <0x03 0x19000>`），先通过 `QCOM_SCM_IO_READ/WRITE`（`0xC2000501/0xC2000502`，回退 32 位）清除 CrashDump 位 `0x30` 并置位 EDL bit 0（`0x01`），再调用 `PSCI SYSTEM_RESET2(0xC4000012, 0x80000000, 1)`，避免进入 CrashDump/骁龙救援模式而直进真正 **9008 EDL**。
+- **离线验证与实机全项验收（`build/B148-v3` & `build/B148-full`）**：
+  - 54 项 Python 单测、Stage 0 ASan/UBSan（含 bootconfig 魔数/校验和与默认菜单测试）、SM8650 UFS ASan/UBSan 及官方 ZUXOS `1.5.10.186` `boot.img` 离线挂钩（`4ae74fd7…`）全通过。
+  - 实机 `HA2437CC` 刷入更新后的 `boot_b`（`build/B148-v3/boot-dualboot-sealed.img`，SHA-256 `f140209873ca750bc890f072d7d481a4b873abb1a22427e432762f5bfeea7dd7`）与 `macos_esp`（`build/B148-full/macos_esp.simg`，SHA-256 `079d8ac2980d03fe3a6adca7e14c518265fd6145b58c4be1cb1d0d009c7ff217`，含 `LapisReboot.efi` `0200aae7…`），Windows 临时副本已清理。
+  - **用户实机逐项验收全通过**：开机自动进图形菜单、`Android` 一次性直进不循环、`macOS 27.3` 干净登录、`Reboot to Fastboot`、`Reboot to Recovery`、`Reboot to EDL (9008)`（二次确认后直进 9008）全部正常。

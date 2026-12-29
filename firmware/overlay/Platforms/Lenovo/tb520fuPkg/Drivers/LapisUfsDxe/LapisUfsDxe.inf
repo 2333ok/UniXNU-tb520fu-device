@@ -28,6 +28,7 @@
   gEfiBlockIoProtocolGuid                       ## PRODUCES
   gEfiDevicePathProtocolGuid                    ## PRODUCES
   gEfiPartitionInfoProtocolGuid                 ## PRODUCES
+  gEfiResetNotificationProtocolGuid             ## CONSUMES
 
 [Guids]
   gEfiEventExitBootServicesGuid                 ## CONSUMES

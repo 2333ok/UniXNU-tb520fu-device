@@ -119,6 +119,208 @@ static inline int lapis_normal_args(const stage0_u8 *p, unsigned n)
 	return 1;
 }
 
+static inline unsigned stage0_fdt_le32(const stage0_u8 *p)
+{
+	return (unsigned)p[0] | ((unsigned)p[1] << 8) |
+	       ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
+}
+
+static inline unsigned long long stage0_fdt_u64(const stage0_u8 *p)
+{
+	return ((unsigned long long)stage0_fdt_u32(p) << 32) |
+	       (unsigned long long)stage0_fdt_u32(p + 4u);
+}
+
+/*
+ * Inspect an Android 14 Linux bootconfig buffer (plain ASCII `key = "val"` lines)
+ * and classify charger / recovery modes without emitting any .rodata.
+ */
+static inline unsigned stage0_bootconfig_mode(const stage0_u8 *bc, unsigned len)
+{
+	unsigned i = 0u;
+
+	while (i < len) {
+		unsigned ks, ke, vs, ve;
+
+		while (i < len && (bc[i] == ' ' || bc[i] == '\t' || bc[i] == '\r' || bc[i] == '\n'))
+			++i;
+		if (i >= len)
+			break;
+		if (bc[i] == '#') {
+			while (i < len && bc[i] != '\n')
+				++i;
+			continue;
+		}
+		ks = i;
+		while (i < len && bc[i] != '=' && bc[i] != '\n' && bc[i] != '\r')
+			++i;
+		ke = i;
+		while (ke > ks && (bc[ke - 1u] == ' ' || bc[ke - 1u] == '\t'))
+			--ke;
+		if (i >= len || bc[i] != '=') {
+			while (i < len && bc[i] != '\n')
+				++i;
+			continue;
+		}
+		++i;
+		while (i < len && (bc[i] == ' ' || bc[i] == '\t'))
+			++i;
+		vs = i;
+		while (i < len && bc[i] != '\n' && bc[i] != '\r' && bc[i] != ';')
+			++i;
+		ve = i;
+		while (ve > vs && (bc[ve - 1u] == ' ' || bc[ve - 1u] == '\t'))
+			--ve;
+		if (ve - vs >= 2u && ((bc[vs] == '"' && bc[ve - 1u] == '"') ||
+		                      (bc[vs] == '\'' && bc[ve - 1u] == '\''))) {
+			++vs;
+			--ve;
+		}
+		/* androidboot.mode */
+		if (ke - ks == 16u &&
+		    bc[ks] == 'a' && bc[ks + 1u] == 'n' && bc[ks + 2u] == 'd' && bc[ks + 3u] == 'r' &&
+		    bc[ks + 4u] == 'o' && bc[ks + 5u] == 'i' && bc[ks + 6u] == 'd' && bc[ks + 7u] == 'b' &&
+		    bc[ks + 8u] == 'o' && bc[ks + 9u] == 'o' && bc[ks + 10u] == 't' && bc[ks + 11u] == '.' &&
+		    bc[ks + 12u] == 'm' && bc[ks + 13u] == 'o' && bc[ks + 14u] == 'd' && bc[ks + 15u] == 'e') {
+			/* recovery */
+			if (ve - vs == 8u && bc[vs] == 'r' && bc[vs + 1u] == 'e' && bc[vs + 2u] == 'c' &&
+			    bc[vs + 3u] == 'o' && bc[vs + 4u] == 'v' && bc[vs + 5u] == 'e' &&
+			    bc[vs + 6u] == 'r' && bc[vs + 7u] == 'y')
+				return STAGE0_MODE_RECOVERY;
+			/* charger / charging */
+			if (ve - vs == 7u && bc[vs] == 'c' && bc[vs + 1u] == 'h' && bc[vs + 2u] == 'a' &&
+			    bc[vs + 3u] == 'r' && bc[vs + 4u] == 'g' && bc[vs + 5u] == 'e' && bc[vs + 6u] == 'r')
+				return STAGE0_MODE_CHARGER;
+			if (ve - vs == 8u && bc[vs] == 'c' && bc[vs + 1u] == 'h' && bc[vs + 2u] == 'a' &&
+			    bc[vs + 3u] == 'r' && bc[vs + 4u] == 'g' && bc[vs + 5u] == 'i' &&
+			    bc[vs + 6u] == 'n' && bc[vs + 7u] == 'g')
+				return STAGE0_MODE_CHARGER;
+		}
+	}
+	return STAGE0_MODE_NORMAL;
+}
+
+/*
+ * Check Linux bootconfig trailer at end of initrd (`[u32 size][u32 csum]["#BOOTCONFIG\n"]`).
+ */
+static inline unsigned stage0_initrd_bootconfig_mode(const stage0_u8 *initrd, unsigned long long span)
+{
+	const stage0_u8 *tr, *bc;
+	unsigned sz, csum, sum = 0u, i;
+
+	if (!initrd || span < 20ULL)
+		return STAGE0_MODE_NORMAL;
+	tr = initrd + (span - 20ULL);
+	if (tr[8] != '#' || tr[9] != 'B' || tr[10] != 'O' || tr[11] != 'O' ||
+	    tr[12] != 'T' || tr[13] != 'C' || tr[14] != 'O' || tr[15] != 'N' ||
+	    tr[16] != 'F' || tr[17] != 'I' || tr[18] != 'G' || tr[19] != '\n')
+		return STAGE0_MODE_NORMAL;
+	sz = stage0_fdt_le32(tr);
+	csum = stage0_fdt_le32(tr + 4u);
+	if (!sz || sz > 65536u || (unsigned long long)sz > span - 20ULL)
+		return STAGE0_MODE_NORMAL;
+	bc = tr - sz;
+	for (i = 0u; i < sz; ++i)
+		sum += bc[i];
+	if (sum != csum)
+		return STAGE0_MODE_NORMAL;
+	return stage0_bootconfig_mode(bc, sz);
+}
+
+/*
+ * Read /chosen/linux,initrd-start and linux,initrd-end from `fdt` if present.
+ */
+static inline int stage0_fdt_initrd_bounds(
+	const stage0_u8 *fdt,
+	unsigned available,
+	unsigned long long *start_out,
+	unsigned long long *end_out)
+{
+	unsigned total, pos, end, strings, strings_size, structure_size, depth = 0u;
+	int chosen = 0, got_s = 0, got_e = 0;
+
+	if (start_out)
+		*start_out = 0ULL;
+	if (end_out)
+		*end_out = 0ULL;
+	if (!fdt || available < 40u || stage0_fdt_u32(fdt) != 0xd00dfeedu)
+		return 0;
+	total = stage0_fdt_u32(fdt + 4u);
+	pos = stage0_fdt_u32(fdt + 8u);
+	strings = stage0_fdt_u32(fdt + 12u);
+	if (total < 40u || total > available || total > STAGE0_FDT_MAX)
+		return 0;
+	strings_size = stage0_fdt_u32(fdt + 32u);
+	structure_size = stage0_fdt_u32(fdt + 36u);
+	if (pos < 40u || (pos % 4u) || (structure_size % 4u) || strings < pos ||
+	    strings > total || structure_size > strings - pos || strings_size > total - strings)
+		return 0;
+	end = pos + structure_size;
+	while (pos < end) {
+		unsigned token = stage0_fdt_u32(fdt + pos);
+
+		pos += 4u;
+		if (token == 1u) {
+			unsigned n = stage0_fdt_strlen(fdt + pos, end - pos);
+			if (n == end - pos)
+				return 0;
+			++depth;
+			if (depth == 2u) {
+				chosen = (n == 6u && fdt[pos] == 'c' && fdt[pos + 1u] == 'h' &&
+					  fdt[pos + 2u] == 'o' && fdt[pos + 3u] == 's' &&
+					  fdt[pos + 4u] == 'e' && fdt[pos + 5u] == 'n');
+			}
+			pos += (n + 4u) & ~3u;
+		} else if (token == 2u) {
+			if (!depth)
+				return 0;
+			if (depth == 2u)
+				chosen = 0;
+			--depth;
+		} else if (token == 3u) {
+			unsigned n, name;
+			if (!depth || end - pos < 8u)
+				return 0;
+			n = stage0_fdt_u32(fdt + pos);
+			name = stage0_fdt_u32(fdt + pos + 4u);
+			pos += 8u;
+			if (n > end - pos || name >= strings_size)
+				return 0;
+			if (chosen && depth == 2u && (n == 4u || n == 8u)) {
+				const stage0_u8 *s = fdt + strings + name;
+				unsigned long long val = (n == 8u) ? stage0_fdt_u64(fdt + pos) : (unsigned long long)stage0_fdt_u32(fdt + pos);
+
+				/* linux,initrd-start (18 chars + NUL) */
+				if (strings_size - name >= 19u &&
+				    s[0] == 'l' && s[1] == 'i' && s[2] == 'n' && s[3] == 'u' && s[4] == 'x' &&
+				    s[5] == ',' && s[6] == 'i' && s[7] == 'n' && s[8] == 'i' && s[9] == 't' &&
+				    s[10] == 'r' && s[11] == 'd' && s[12] == '-' && s[13] == 's' && s[14] == 't' &&
+				    s[15] == 'a' && s[16] == 'r' && s[17] == 't' && !s[18]) {
+					if (start_out)
+						*start_out = val;
+					got_s = 1;
+				}
+				/* linux,initrd-end (16 chars + NUL) */
+				if (strings_size - name >= 17u &&
+				    s[0] == 'l' && s[1] == 'i' && s[2] == 'n' && s[3] == 'u' && s[4] == 'x' &&
+				    s[5] == ',' && s[6] == 'i' && s[7] == 'n' && s[8] == 'i' && s[9] == 't' &&
+				    s[10] == 'r' && s[11] == 'd' && s[12] == '-' && s[13] == 'e' && s[14] == 'n' &&
+				    s[15] == 'd' && !s[16]) {
+					if (end_out)
+						*end_out = val;
+					got_e = 1;
+				}
+			}
+			pos += (n + 3u) & ~3u;
+		} else if (token == 9u) {
+			return got_s && got_e;
+		} else if (token != 4u) {
+			return 0;
+		}
+	}
+	return 0;
+}
+
 /*
  * Inspect /chosen/bootargs in `fdt` and return STAGE0_MODE_NORMAL,
  * STAGE0_MODE_CHARGER, STAGE0_MODE_RECOVERY, or STAGE0_MODE_INVALID when the

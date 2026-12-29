@@ -56,20 +56,27 @@ class TestStage0Hook(unittest.TestCase):
         combined2, _ = HOOK.compose(restored, s0, meta_pos, shim, force_uefi=False)
         self.assertEqual(combined, combined2)
 
-    def test_force_uefi_flag(self):
+    def test_force_uefi_and_default_menu_flags(self):
         ak = make_fake_android_kernel()
         s0 = make_fake_stage0()
         shim = make_fake_shim()
         meta_pos = HOOK.validate_stage0(s0)
-        combined, info = HOOK.compose(ak, s0, meta_pos, shim, force_uefi=True)
+        # Default mode sets FLAG_DEFAULT_MENU and SDAM2 metadata.
+        combined, info = HOOK.compose(ak, s0, meta_pos, shim, force_uefi=False)
         fields = HOOK.META_TAIL.unpack_from(combined, info['stage0_offset'] + meta_pos + 16)
-        # flags is index 10 in META_TAIL
-        self.assertEqual(fields[10], 1)
+        self.assertEqual(fields[10], HOOK.FLAG_DEFAULT_MENU)
         self.assertEqual(fields[7], HOOK.SPMI_CORE)
         self.assertEqual(fields[8], HOOK.SPMI_CNFG)
         self.assertEqual(fields[9], HOOK.SPMI_OBSV)
         self.assertEqual(fields[11], HOOK.PON_PPID)
         self.assertEqual(fields[12], HOOK.GPIO6_PPID)
+        self.assertEqual(fields[16], HOOK.SDAM_OFFSET)
+        self.assertEqual(fields[17], HOOK.SDAM_PPID)
+        self.assertEqual(fields[18], HOOK.SPMI_CHNL)
+        # Legacy --key-trigger clears FLAG_DEFAULT_MENU; --force-uefi sets bit 0.
+        combined_k, info_k = HOOK.compose(ak, s0, meta_pos, shim, force_uefi=True, default_menu=False)
+        fields_k = HOOK.META_TAIL.unpack_from(combined_k, info_k['stage0_offset'] + meta_pos + 16)
+        self.assertEqual(fields_k[10], HOOK.FLAG_FORCE_UEFI)
 
 
 if __name__ == '__main__':

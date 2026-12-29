@@ -24,7 +24,36 @@
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/PartitionInfo.h>
+#include <Protocol/ResetNotification.h>
 #include "LapisUfsStatus.h"
+
+#define LAPIS_SPMI_CORE         0x0C400000ULL
+#define LAPIS_SPMI_CNFG         0x0C42D000ULL
+#define LAPIS_SPMI_OBSV         0x0C440000ULL
+#define LAPIS_SPMI_CHNL         0x0C500000ULL
+#define LAPIS_SDAM_PPID         0x071U
+#define LAPIS_SDAM_SIZE_REG     0x44U
+#define LAPIS_SDAM_MIN_BLOCKS   2U
+#define LAPIS_SDAM_REASON_REG   0x48U  /* live.dts restart@48, bits <1 7> */
+#define LAPIS_REASON_RECOVERY   1U     /* mode-recovery = 0x01 */
+#define LAPIS_REASON_BOOTLOADER 2U     /* mode-bootloader = 0x02 */
+#define LAPIS_SDAM_OFFSET       0x50U
+#define LAPIS_SDAM_ANDROID_V    0x01U
+#define LAPIS_SDAM_ANDROID_I    0xFEU
+#define LAPIS_PSCI_SYSTEM_RESET2 0xC4000012ULL
+#define LAPIS_PSCI_SYSTEM_RESET  0x84000009ULL
+#define LAPIS_PSCI_EDL_TYPE0     0x80000000ULL
+#define LAPIS_PSCI_EDL_TYPE1     0x80000001ULL
+#define LAPIS_PSCI_EDL_COOKIE    1ULL
+/* Verified in TB520FU live.dts (qcom,dload-mode = <0x03 0x19000> -> 0x01FC0000+0x19000)
+ * and stock uefi_b.img uefiplat.cfg (DloadCookieAddr = 0x01FD9000, DloadCookieValue = 0x10). */
+#define LAPIS_TCSR_BOOT_MISC     0x01FD9000ULL
+#define LAPIS_DLOAD_MASK         0x31U  /* bit 0 = EDL (9008), bit 4 = fulldump, bit 5 = minidump */
+#define LAPIS_DLOAD_EDL          0x01U
+#define LAPIS_QCOM_SCM_IO_READ64 0xC2000501ULL
+#define LAPIS_QCOM_SCM_IO_WR64   0xC2000502ULL
+#define LAPIS_QCOM_SCM_IO_READ32 0x82000501ULL
+#define LAPIS_QCOM_SCM_IO_WR32   0x82000502ULL
 
 #define LAPIS_GCC_BASE       0x00177000ULL
 #define LAPIS_HCI_BASE       0x01D84000ULL
@@ -1126,6 +1155,285 @@ STATIC EFI_BLOCK_IO_PROTOCOL  mBlockIo = {
 };
 
 STATIC
+BOOLEAN
+LapisSpmiWait (
+  IN UINTN  ChannelBase
+  )
+{
+  for (UINTN us = 0; us < 1000U; us++) {
+    UINT32  St = MmioRead32 (ChannelBase + 0x08U);
+    if ((St & 0x01U) != 0U) {
+      return ((St & 0x0EU) == 0U);
+    }
+
+    gBS->Stall (1);
+  }
+
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
+LapisSdamRead8 (
+  IN  UINT16  Apid,
+  IN  UINT8   Reg,
+  OUT UINT8   *Val
+  )
+{
+  UINTN  Ch = (UINTN)(LAPIS_SPMI_OBSV + 0x20ULL * Apid);
+
+  MmioWrite32 (Ch + 0x00U, (1U << 27) | ((UINT32)Reg << 4));
+  MemoryFence ();
+  if (!LapisSpmiWait (Ch)) {
+    return FALSE;
+  }
+
+  *Val = (UINT8)MmioRead32 (Ch + 0x18U);
+  return TRUE;
+}
+
+STATIC
+BOOLEAN
+LapisSdamWriteVerified8 (
+  IN UINT16  Apid,
+  IN UINT8   Reg,
+  IN UINT8   Val
+  )
+{
+  UINTN  Ch = (UINTN)(LAPIS_SPMI_CHNL + 0x1000ULL * Apid);
+  UINT8  Rb = (UINT8)~Val;
+
+  MmioWrite32 (Ch + 0x10U, (UINT32)Val);
+  MmioWrite32 (Ch + 0x00U, ((UINT32)Reg << 4));
+  MemoryFence ();
+  if (!LapisSpmiWait (Ch)) {
+    return FALSE;
+  }
+
+  return LapisSdamRead8 (Apid, Reg, &Rb) && (Rb == Val);
+}
+
+STATIC
+BOOLEAN
+LapisSdamFindApid (
+  OUT UINT16  *ApidOut
+  )
+{
+  UINT32  Ver   = MmioRead32 ((UINTN)LAPIS_SPMI_CORE);
+  UINT32  Count = MmioRead32 ((UINTN)(LAPIS_SPMI_CORE + 4U)) & 0x7FFU;
+
+  if (((Ver >> 28) != 7U) || (Count == 0U) || (Count > 1024U)) {
+    return FALSE;
+  }
+
+  for (UINT32 i = 0; i < Count; i++) {
+    UINT32  Entry = MmioRead32 ((UINTN)(LAPIS_SPMI_CORE + 0x2000U + 4U * i));
+    if ((Entry == 0U) || (((Entry >> 8) & 0xFFFU) != LAPIS_SDAM_PPID)) {
+      continue;
+    }
+
+    if ((MmioRead32 ((UINTN)(LAPIS_SPMI_CNFG + 4U * i)) & 0x7U) != 0U) {
+      continue;
+    }
+
+    UINT8  Sz = 0;
+    if (!LapisSdamRead8 ((UINT16)i, LAPIS_SDAM_SIZE_REG, &Sz) || (Sz < LAPIS_SDAM_MIN_BLOCKS)) {
+      return FALSE;
+    }
+
+    *ApidOut = (UINT16)i;
+    return TRUE;
+  }
+
+  return FALSE;
+}
+
+STATIC
+VOID
+LapisSdamSetAndroidOneshot (
+  VOID
+  )
+{
+  UINT16  Apid = 0;
+
+  if (!LapisSdamFindApid (&Apid)) {
+    return;
+  }
+
+  // Write complement byte first so a torn write is never decoded as a valid pair.
+  if (LapisSdamWriteVerified8 (Apid, (UINT8)(LAPIS_SDAM_OFFSET + 1U), LAPIS_SDAM_ANDROID_I)) {
+    (VOID)LapisSdamWriteVerified8 (Apid, LAPIS_SDAM_OFFSET, LAPIS_SDAM_ANDROID_V);
+  }
+}
+
+STATIC
+VOID
+LapisSdamClearAndroidOneshot (
+  VOID
+  )
+{
+  UINT16  Apid = 0;
+
+  if (!LapisSdamFindApid (&Apid)) {
+    return;
+  }
+
+  (VOID)LapisSdamWriteVerified8 (Apid, LAPIS_SDAM_OFFSET, 0U);
+  (VOID)LapisSdamWriteVerified8 (Apid, (UINT8)(LAPIS_SDAM_OFFSET + 1U), 0U);
+}
+
+STATIC
+VOID
+LapisSdamSetRestartReason (
+  IN UINT8  Reason
+  )
+{
+  UINT16  Apid = 0;
+  UINT8   Old  = 0;
+
+  if (!LapisSdamFindApid (&Apid)) {
+    return;
+  }
+
+  if (!LapisSdamRead8 (Apid, LAPIS_SDAM_REASON_REG, &Old)) {
+    return;
+  }
+
+  // live.dts restart@48: bits <1 7>; preserve bit 0.
+  UINT8  Val = (UINT8)((Old & 0x01U) | (UINT8)(Reason << 1));
+  (VOID)LapisSdamWriteVerified8 (Apid, LAPIS_SDAM_REASON_REG, Val);
+}
+
+STATIC
+INT64
+LapisSmc4 (
+  IN  UINT64  Fn,
+  IN  UINT64  A1,
+  IN  UINT64  A2,
+  IN  UINT64  A3,
+  OUT UINT64  *R1 OPTIONAL
+  )
+{
+  register UINT64  x0 __asm__ ("x0") = Fn;
+  register UINT64  x1 __asm__ ("x1") = A1;
+  register UINT64  x2 __asm__ ("x2") = A2;
+  register UINT64  x3 __asm__ ("x3") = A3;
+  register UINT64  x4 __asm__ ("x4") = 0ULL;
+  register UINT64  x5 __asm__ ("x5") = 0ULL;
+  register UINT64  x6 __asm__ ("x6") = 0ULL;
+  register UINT64  x7 __asm__ ("x7") = 0ULL;
+
+  __asm__ volatile ("smc #0"
+                    : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3),
+                      "+r" (x4), "+r" (x5), "+r" (x6), "+r" (x7)
+                    :
+                    : "memory");
+  if (R1 != NULL) {
+    *R1 = x1;
+  }
+
+  return (INT64)x0;
+}
+
+STATIC
+VOID
+LapisSetEdlCookie (
+  VOID
+  )
+{
+  UINT64  OldVal  = 0ULL;
+  UINT64  ReadFn  = LAPIS_QCOM_SCM_IO_READ64;
+  UINT64  WriteFn = LAPIS_QCOM_SCM_IO_WR64;
+  INT64   Rc      = LapisSmc4 (ReadFn, 1ULL, LAPIS_TCSR_BOOT_MISC, 0ULL, &OldVal);
+
+  if (Rc != 0) {
+    ReadFn  = LAPIS_QCOM_SCM_IO_READ32;
+    WriteFn = LAPIS_QCOM_SCM_IO_WR32;
+    Rc      = LapisSmc4 (ReadFn, 1ULL, LAPIS_TCSR_BOOT_MISC, 0ULL, &OldVal);
+  }
+
+  if (Rc != 0) {
+    return;
+  }
+
+  // Clear fulldump (0x10) / minidump (0x20) bits and set EDL (0x01) for 9008 mode.
+  UINT32  Want = (UINT32)((OldVal & ~(UINT64)LAPIS_DLOAD_MASK) | LAPIS_DLOAD_EDL);
+  (VOID)LapisSmc4 (WriteFn, 2ULL, LAPIS_TCSR_BOOT_MISC, (UINT64)Want, NULL);
+}
+
+STATIC
+VOID
+LapisPsciReset2 (
+  IN UINT64  ResetType,
+  IN UINT64  Cookie
+  )
+{
+  (VOID)LapisSmc4 (LAPIS_PSCI_SYSTEM_RESET2, ResetType, Cookie, 0ULL, NULL);
+}
+
+STATIC
+BOOLEAN
+ResetDataMatches (
+  IN UINTN         DataSize,
+  IN CONST VOID    *ResetData,
+  IN CONST CHAR16  *Tag
+  )
+{
+  UINTN  Need = StrSize (Tag);
+
+  return (ResetData != NULL) && (DataSize >= Need) && (CompareMem (ResetData, Tag, Need) == 0);
+}
+
+STATIC
+VOID
+EFIAPI
+LapisResetNotify (
+  IN EFI_RESET_TYPE  ResetType,
+  IN EFI_STATUS      ResetStatus,
+  IN UINTN           DataSize,
+  IN VOID            *ResetData OPTIONAL
+  )
+{
+  BOOLEAN  EnterEdl = FALSE;
+
+  (VOID)ResetStatus;
+
+  if (((ResetType == EfiResetCold) || (ResetType == EfiResetWarm)) && (DataSize == 0U)) {
+    LapisSdamSetAndroidOneshot ();
+  } else if (ResetType == EfiResetPlatformSpecific) {
+    if (ResetDataMatches (DataSize, ResetData, L"recovery")) {
+      // Android 14 A/B GKI boots boot_b in recovery mode; arm one-shot Android bypass
+      // so Stage 0 hands off straight to the recovery kernel instead of re-entering menu.
+      LapisSdamSetAndroidOneshot ();
+      LapisSdamSetRestartReason (LAPIS_REASON_RECOVERY);
+    } else if (ResetDataMatches (DataSize, ResetData, L"fastboot")) {
+      LapisSdamClearAndroidOneshot ();
+      LapisSdamSetRestartReason (LAPIS_REASON_BOOTLOADER);
+    } else if (ResetDataMatches (DataSize, ResetData, L"edl")) {
+      LapisSdamClearAndroidOneshot ();
+      EnterEdl = TRUE;
+    }
+  } else if (ResetType == EfiResetShutdown) {
+    LapisSdamClearAndroidOneshot ();
+  }
+
+  if (mOnline) {
+    StopHardware ();
+    mStatus.ExitStopped = 1U;
+  }
+
+  if (EnterEdl) {
+    // Switch TCSR_BOOT_MISC_DETECT (0x01FD9000) from CrashDump (0x10) to EDL (0x01)
+    // via QCOM_SCM_IO_WRITE, then issue PSCI SYSTEM_RESET2 warm reset into 9008.
+    LapisSetEdlCookie ();
+    LapisPsciReset2 (LAPIS_PSCI_EDL_TYPE0, LAPIS_PSCI_EDL_COOKIE);
+    LapisPsciReset2 (LAPIS_PSCI_EDL_TYPE1, LAPIS_PSCI_EDL_COOKIE);
+    LapisPsciReset2 (0ULL, 0ULL);
+    (VOID)LapisSmc4 (LAPIS_PSCI_SYSTEM_RESET, 0ULL, 0ULL, 0ULL, NULL);
+  }
+}
+
+STATIC
 VOID
 EFIAPI
 LapisExitBootServices (
@@ -1148,12 +1456,19 @@ LapisUfsDxeEntry (
   IN EFI_SYSTEM_TABLE  *SystemTable
   )
 {
-  EFI_STATUS  Status;
-  EFI_HANDLE  *Handles = NULL;
-  UINTN       HandleCount = 0;
+  EFI_STATUS                       Status;
+  EFI_HANDLE                       *Handles = NULL;
+  UINTN                            HandleCount = 0;
+  EFI_RESET_NOTIFICATION_PROTOCOL  *ResetNotify = NULL;
 
   (VOID)ImageHandle;
   (VOID)SystemTable;
+
+  if (!EFI_ERROR (gBS->LocateProtocol (&gEfiResetNotificationProtocolGuid, NULL, (VOID **)&ResetNotify)) &&
+      (ResetNotify != NULL))
+  {
+    (VOID)ResetNotify->RegisterResetNotify (ResetNotify, LapisResetNotify);
+  }
 
   ZeroMem (&mStatus, sizeof (mStatus));
   mStatus.Magic    = LAPIS_UFS_STATUS_MAGIC;

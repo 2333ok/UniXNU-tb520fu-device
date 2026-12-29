@@ -97,17 +97,20 @@ static void wait_us(stage0_u32 us)
 		;
 }
 
-/* Read-only Qualcomm SPMI PMIC Arbiter v7 observer channel (EE 0). */
+/* Qualcomm SPMI PMIC Arbiter v7 observer + EE 0 write channel (spmi-pmic-arb.c). */
 #define PMIC_ARB_VERSION        0x0000UL
 #define PMIC_ARB_FEATURES       0x0004UL
 #define PMIC_ARB_MAX_PERIPHS_V7 1024u
 #define PMIC_ARB_TIMEOUT_US     1000u
 #define PMIC_ARB_CMD            0x00UL
 #define PMIC_ARB_STATUS         0x08UL
+#define PMIC_ARB_WDATA0         0x10UL
 #define PMIC_ARB_RDATA0         0x18UL
 #define PMIC_ARB_STATUS_DONE    0x01u
 #define PMIC_ARB_STATUS_ERRORS  0x0Eu
+#define SPMI_CMD_EXT_WRITEL     0u
 #define SPMI_CMD_EXT_READL      1u
+#define SPMI_CHNL_STRIDE        0x1000UL
 #define PMIC_INT_RT_STS         0x10u
 
 static int spmi_ready(const struct lapis_stage0_meta *m)
@@ -145,30 +148,102 @@ static int spmi_find(const struct lapis_stage0_meta *m, stage0_u16 ppid)
 	return apid;
 }
 
+static int spmi_find_ee0(const struct lapis_stage0_meta *m, stage0_u16 ppid)
+{
+	stage0_u32 count, i;
+
+	if (!ppid)
+		return -1;
+	count = rd32(m->spmi_core + PMIC_ARB_FEATURES) & 0x7FFu;
+	for (i = 0u; i < count; ++i) {
+		stage0_u32 entry = rd32(m->spmi_core + 0x2000UL + 4UL * i);
+
+		if (!entry || ((entry >> 8) & 0xFFFu) != ppid)
+			continue;
+		if ((rd32(m->spmi_cnfg + 4UL * i) & 0x7u) == 0u)
+			return (int)i;
+	}
+	return -1;
+}
+
+static int spmi_wait_done(stage0_u64 ch)
+{
+	stage0_u32 left = PMIC_ARB_TIMEOUT_US;
+
+	for (;;) {
+		stage0_u32 st = rd32(ch + PMIC_ARB_STATUS);
+
+		if (st & PMIC_ARB_STATUS_DONE)
+			return (st & PMIC_ARB_STATUS_ERRORS) ? -1 : 0;
+		if (!left--)
+			return -2;
+		wait_us(1u);
+	}
+}
+
 static int spmi_read8(const struct lapis_stage0_meta *m, int apid, stage0_u8 reg, stage0_u8 *val)
 {
 	stage0_u64 ch;
-	stage0_u32 left = PMIC_ARB_TIMEOUT_US;
+	int rc;
 
 	if (apid < 0)
 		return -1;
 	ch = m->spmi_obsv + 0x20UL * (stage0_u32)apid;
 	wr32(ch + PMIC_ARB_CMD, (SPMI_CMD_EXT_READL << 27) | ((stage0_u32)reg << 4));
 	mb();
-	for (;;) {
-		stage0_u32 st = rd32(ch + PMIC_ARB_STATUS);
-
-		if (st & PMIC_ARB_STATUS_DONE) {
-			if (st & PMIC_ARB_STATUS_ERRORS)
-				return -1;
-			mb();
-			*val = (stage0_u8)rd32(ch + PMIC_ARB_RDATA0);
-			return 0;
-		}
-		if (!left--)
-			return -2;
-		wait_us(1u);
+	rc = spmi_wait_done(ch);
+	if (!rc) {
+		mb();
+		*val = (stage0_u8)rd32(ch + PMIC_ARB_RDATA0);
 	}
+	return rc;
+}
+
+static int spmi_write8(const struct lapis_stage0_meta *m, int apid, stage0_u8 reg, stage0_u8 val)
+{
+	stage0_u64 ch;
+	stage0_u8 rb = (stage0_u8)~val;
+	int rc;
+
+	if (apid < 0 || !m->spmi_chnl)
+		return -1;
+	ch = m->spmi_chnl + SPMI_CHNL_STRIDE * (stage0_u32)apid;
+	wr32(ch + PMIC_ARB_WDATA0, (stage0_u32)val);
+	wr32(ch + PMIC_ARB_CMD, (SPMI_CMD_EXT_WRITEL << 27) | ((stage0_u32)reg << 4));
+	mb();
+	rc = spmi_wait_done(ch);
+	if (rc)
+		return rc;
+	rc = spmi_read8(m, apid, reg, &rb);
+	if (rc)
+		return rc;
+	return rb == val ? 0 : -1;
+}
+
+static int sdam_probe_and_consume_android(const struct lapis_stage0_meta *m, int *oneshot_out)
+{
+	int apid;
+	stage0_u8 sz = 0u, b0 = 0u, b1 = 0u;
+	stage0_u8 off = m->sdam_offset;
+
+	*oneshot_out = 0;
+	if (!m->sdam_ppid || !m->spmi_chnl ||
+	    off < LAPIS_SDAM_MIN_OFFSET || (unsigned)off + 2u > LAPIS_SDAM_MAX_END)
+		return 0;
+	apid = spmi_find_ee0(m, m->sdam_ppid);
+	if (apid < 0)
+		return 0;
+	if (spmi_read8(m, apid, LAPIS_SDAM_SIZE_REG, &sz) != 0 || sz < LAPIS_SDAM_MIN_BLOCKS)
+		return 0;
+	if (spmi_read8(m, apid, off, &b0) == 0 &&
+	    spmi_read8(m, apid, (stage0_u8)(off + 1u), &b1) == 0 &&
+	    b0 == LAPIS_SDAM_ANDROID_VAL && b1 == LAPIS_SDAM_ANDROID_INV) {
+		/* Clear value byte first so a torn clear is never mistaken for a valid pair. */
+		(void)spmi_write8(m, apid, off, 0u);
+		(void)spmi_write8(m, apid, (stage0_u8)(off + 1u), 0u);
+		*oneshot_out = 1;
+	}
+	return 1;
 }
 
 static unsigned sample_keys(const struct lapis_stage0_meta *m, int pon_apid, int gpio_apid)
@@ -225,6 +300,8 @@ static __attribute__((used, noinline)) int lapis_stage0_main(
 	in.can_run = check_el1_mmu_off();
 	in.have_android = (m->have_android != 0u && m->orig_code1 != 0u);
 	in.have_uefi = (m->uefi_offset != 0ULL && m->uefi_size != 0ULL);
+	in.sdam_ready = 0;
+	in.oneshot_android = 0;
 	in.boot_mode = STAGE0_MODE_NORMAL;
 	in.keys = 0u;
 	in.flags = m->flags;
@@ -234,13 +311,27 @@ static __attribute__((used, noinline)) int lapis_stage0_main(
 			(const stage0_u8 *)fdt, STAGE0_FDT_MAX,
 			m->charger_args, LAPIS_STAGE0_BOOTARG_CAP,
 			m->recovery_args, LAPIS_STAGE0_BOOTARG_CAP);
+		if (in.boot_mode == STAGE0_MODE_NORMAL) {
+			unsigned long long rd_start = 0ULL, rd_end = 0ULL;
+
+			if (stage0_fdt_initrd_bounds((const stage0_u8 *)fdt, STAGE0_FDT_MAX, &rd_start, &rd_end) &&
+			    rd_start >= 0x80000000ULL && rd_end > rd_start + 20ULL &&
+			    rd_end <= 0x100000000ULL && (rd_end - rd_start) <= (256ULL << 20)) {
+				in.boot_mode = stage0_initrd_bootconfig_mode(
+					(const stage0_u8 *)(unsigned long)rd_start, rd_end - rd_start);
+			}
+		}
 	}
 	if (in.can_run && in.boot_mode == STAGE0_MODE_NORMAL &&
 	    !(in.flags & LAPIS_STAGE0_FLAG_FORCE_UEFI) && spmi_ready(m)) {
-		int pon = spmi_find(m, m->pon_ppid);
-		int gpio = spmi_find(m, m->gpio_ppid);
+		if ((in.flags & LAPIS_STAGE0_FLAG_DEFAULT_MENU) != 0u)
+			in.sdam_ready = sdam_probe_and_consume_android(m, &in.oneshot_android);
+		if (!(in.flags & LAPIS_STAGE0_FLAG_DEFAULT_MENU) || !in.sdam_ready) {
+			int pon = spmi_find(m, m->pon_ppid);
+			int gpio = spmi_find(m, m->gpio_ppid);
 
-		in.keys = read_keys(m, pon, gpio);
+			in.keys = read_keys(m, pon, gpio);
+		}
 	}
 	return lapis_stage0_decide(&in);
 }

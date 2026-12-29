@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Hook/unhook TB520FU Stage 0 + BootShim/UEFI onto an Android v4 boot.img.
 
-Default mode produces a dualboot boot.img:
-  - Normal boot (no key held) -> jumps immediately to original Android kernel
+Default mode produces a dualboot boot.img with boot-time OS selection menu:
+  - Normal boot -> enters UniXNU graphical boot menu on macos_esp
+  - Selecting Android in menu -> LapisUfsDxe writes one-shot PMK8550 SDAM2 token
+    ([0x01, 0xFE] at 0x50..0x51), reboots, Stage 0 clears it & jumps to Android
   - Charger / recovery bootargs -> jumps immediately to original Android kernel
-  - Volume Up held (15 ms debounced via read-only SPMI v7 observer) -> BootShim/UEFI
-
-Optional --force-uefi sets LAPIS_STAGE0_FLAG_FORCE_UEFI strictly for unattended
-lossless `fastboot boot` verification of the Stage 0 -> UEFI path.
-Optional --seal <avbtool.py> pads & seals to 96 MiB (100663296 B) with AVB NONE/SHA-256.
+  - Optional --key-trigger restores Android-direct with single-key Vol+/Vol- -> UEFI
+  - Optional --force-uefi sets LAPIS_STAGE0_FLAG_FORCE_UEFI strictly for testing
+  - Optional --seal <avbtool.py> pads & seals to 96 MiB (100663296 B) with AVB NONE/SHA-256
 """
 import argparse
 import hashlib
@@ -36,18 +36,24 @@ STAGE0_STACK_BYTES = 8192
 STAGE0_LIMIT = 65536
 BOOTARG_CAP = 64
 
-# Verified HA2437CC SPMI v7 & physical key constants (Tb520fuSpmiKeys.h).
+# Verified HA2437CC SPMI v7 & physical key / PMK8550 SDAM2 constants (live.dts).
 SPMI_CORE = 0x0C400000
 SPMI_CNFG = 0x0C42D000
 SPMI_OBSV = 0x0C440000
+SPMI_CHNL = 0x0C500000
 PON_PPID = 0x013
 GPIO6_PPID = 0x18D
+SDAM_PPID = 0x071
+SDAM_OFFSET = 0x50
 PON_PWR_BIT = 0x80
 PON_VOLDOWN_BIT = 0x40
 GPIO6_VOLUP_BIT = 0x01
 
+FLAG_FORCE_UEFI = 1 << 0
+FLAG_DEFAULT_MENU = 1 << 1
+
 CHARGER_ARGS = b'androidboot.mode=charger androidboot.mode=charging'.ljust(BOOTARG_CAP, b'\0')
-RECOVERY_ARGS = b'androidboot.mode=recovery androidboot.force_normal_boot=0'.ljust(BOOTARG_CAP, b'\0')
+RECOVERY_ARGS = b'androidboot.mode=recovery'.ljust(BOOTARG_CAP, b'\0')
 
 # struct lapis_stage0_meta after 16-byte magic (256 bytes):
 #   Q   stage0_offset
@@ -57,10 +63,13 @@ RECOVERY_ARGS = b'androidboot.mode=recovery androidboot.force_normal_boot=0'.lju
 #   3Q  spmi_core, spmi_cnfg, spmi_obsv
 #   I   flags
 #   2H  pon_ppid, gpio_ppid
-#   3B45x pon_power_bit, pon_vol_down_bit, gpio_vol_up_bit
+#   4B  pon_power_bit, pon_vol_down_bit, gpio_vol_up_bit, sdam_offset
+#   H2x sdam_ppid, pad2[2]
+#   Q   spmi_chnl
+#   32x reserved[32]
 #   64s charger_args
 #   64s recovery_args
-META_TAIL = struct.Struct('<QII4Q3QIHH3B45x64s64s')
+META_TAIL = struct.Struct('<QII4Q3QIHH4BH2xQ32x64s64s')
 assert 16 + META_TAIL.size == STAGE0_META_BYTES
 
 
@@ -189,7 +198,7 @@ def read_uefi_shim(data):
     return shim
 
 
-def compose(android_kernel, stage0, meta_pos, shim, force_uefi=False):
+def compose(android_kernel, stage0, meta_pos, shim, force_uefi=False, default_menu=True):
     code1, _, orig_img_size, flags = struct.unpack_from('<IQQQ', android_kernel, 4)
     need((flags & 1) == 0 and orig_img_size >= len(android_kernel), 'invalid Android arm64 Image header')
     need(code1 >> 26 == 0b000101, 'Android code1 is not unconditional branch')
@@ -206,15 +215,18 @@ def compose(android_kernel, stage0, meta_pos, shim, force_uefi=False):
     total_img_size = align(end, PAGE)
     need(total_img_size <= MAX_TOTAL_IMAGE, f'combined image ({total_img_size:#x}) too large')
 
+    meta_flags = (FLAG_FORCE_UEFI if force_uefi else 0) | (FLAG_DEFAULT_MENU if default_menu else 0)
     populated = bytearray(stage0)
     META_TAIL.pack_into(
         populated, meta_pos + 16,
         s0_off, code1, 1,
         uefi_off, len(shim), orig_img_size, len(android_kernel),
         SPMI_CORE, SPMI_CNFG, SPMI_OBSV,
-        1 if force_uefi else 0,
+        meta_flags,
         PON_PPID, GPIO6_PPID,
-        PON_PWR_BIT, PON_VOLDOWN_BIT, GPIO6_VOLUP_BIT,
+        PON_PWR_BIT, PON_VOLDOWN_BIT, GPIO6_VOLUP_BIT, SDAM_OFFSET,
+        SDAM_PPID,
+        SPMI_CHNL,
         CHARGER_ARGS, RECOVERY_ARGS,
     )
     out = bytearray(end)
@@ -224,7 +236,8 @@ def compose(android_kernel, stage0, meta_pos, shim, force_uefi=False):
     struct.pack_into('<I', out, 4, 0x14000000 | ((s0_off - 4) >> 2))
     struct.pack_into('<Q', out, 16, total_img_size)
     return bytes(out), dict(stage0_offset=s0_off, uefi_offset=uefi_off,
-                            uefi_size=len(shim), total_image_size=total_img_size)
+                            uefi_size=len(shim), total_image_size=total_img_size,
+                            flags=meta_flags)
 
 
 def write_v4(header, kernel, ramdisk):
@@ -276,6 +289,8 @@ def main(argv=None):
     ap.add_argument('--stage0', type=Path, help='Stage 0 flat binary (stage0.bin)')
     ap.add_argument('--uefi', type=Path, help='BootShim+UEFI image (v4 boot.img or raw arm64 Image)')
     ap.add_argument('--force-uefi', action='store_true', help='Test-only: force Stage 0 -> UEFI path')
+    ap.add_argument('--key-trigger', action='store_true',
+                    help='Legacy Android-direct mode (hold Vol+/Vol- after splash for UEFI menu)')
     ap.add_argument('--seal', type=Path, help='Optional avbtool.py to seal to 96 MiB with AVB hash footer')
     ap.add_argument('--unhook-kernel', action='store_true', help='Extract original Android kernel only')
     ap.add_argument('-o', '--output', type=Path, required=True)
@@ -292,7 +307,8 @@ def main(argv=None):
     stage0 = args.stage0.read_bytes()
     meta_pos = validate_stage0(stage0)
     shim = read_uefi_shim(args.uefi.read_bytes())
-    combined, info = compose(android['kernel'], stage0, meta_pos, shim, force_uefi=args.force_uefi)
+    combined, info = compose(android['kernel'], stage0, meta_pos, shim,
+                             force_uefi=args.force_uefi, default_menu=not args.key_trigger)
     payload = write_v4(android['header'], combined, android['ramdisk'])
 
     if args.seal:
@@ -304,7 +320,7 @@ def main(argv=None):
     final = args.output.read_bytes()
     print(f"stage0={info['stage0_offset']:#x} uefi={info['uefi_offset']:#x} "
           f"uefi_size={info['uefi_size']:#x} total_img={info['total_image_size']:#x} "
-          f"force_uefi={int(args.force_uefi)} file_bytes={len(final)}")
+          f"flags={info['flags']:#x} file_bytes={len(final)}")
     print(hashlib.sha256(final).hexdigest(), args.output)
 
 

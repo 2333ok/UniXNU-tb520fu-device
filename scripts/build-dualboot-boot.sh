@@ -53,6 +53,8 @@ export PACKAGES_PATH="$WORKSPACE/Platforms/Lenovo:$mu:$tree/package:$tree/driver
 fd=$WORKSPACE/Build/tb520fuPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd
 fv=$WORKSPACE/Build/tb520fuPkg/RELEASE_CLANGPDB/FV/FVMAIN.Fv
 secmap=$WORKSPACE/Build/tb520fuPkg/RELEASE_CLANGPDB/AARCH64/SiliciumPkg/Sec/Sec/OUTPUT/Sec.dll.map
+reboot_efi=$WORKSPACE/Build/tb520fuPkg/RELEASE_CLANGPDB/AARCH64/LapisReboot.efi
+cp "$reboot_efi" "$out/LapisReboot.efi"
 
 echo "=== 2. Verify RELEASE FV contents (LapisUfsDxe present, no LapisReport, no stock UFS) ==="
 python3 -B - "$fd" "$fv" "$secmap" <<'PY'
@@ -114,5 +116,5 @@ if [[ -f $avbtool ]]; then
     echo "96 MiB AVB seal + idempotent re-hook + byte-for-byte unhook PASS"
 fi
 
-sha256sum "$fd" "$out/stage0/stage0.bin" "$out/uefi-only.img" "$out/boot-dualboot-"*.img > "$out/SHA256SUMS"
+sha256sum "$fd" "$out/LapisReboot.efi" "$out/stage0/stage0.bin" "$out/uefi-only.img" "$out/boot-dualboot-"*.img > "$out/SHA256SUMS"
 cat "$out/SHA256SUMS"
