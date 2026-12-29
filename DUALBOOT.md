@@ -335,3 +335,27 @@ python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
 - consumer.c 单独接收持有者提供的页地址和容量。验证精确长度、地址对齐、互不重叠、头部、GUID、地址值、字符串长度与终止、未定义区域为零。只比较编码指针，不解引用输入指针。完成全部校验后仅在 +0x70 与 +0x98 写两个 64 位测试标记。标记不代表真实系统表或分配地址，未知字段不作推断。该严格格式仅适用于私有样本。
 - exercise.c 在主机和 ARM64 AAVMF 运行同组测试。检查 1、37、2599 字节输入，拒绝超长、内嵌零、重复初始化、截断、错误指针、未终止和重复回写。逐字节扰动全部 40 字节 HOB，失败前后比较完整缓冲区。前后各一页使用哨兵字节，属于软件检查。simulate.py 另用 B-121 解析器读回主机 C 输出，独立比较两个 4096 字节快照。QEMU 仅挂载只读临时 FAT，串口应出现 LAPIS PRIVATE INFOBLK PASS。
 - 这一步验证数据格式与受限回写。未接入真实 HOB 链，未解决 B-122 的 Kernel、WDog 和锁构造依赖。InfoBlk.efi 仅用于模拟器。原厂离线 FD 仍不可引导。
+
+### B-124 · 原厂 Kernel 服务的最低依赖与源码替代（2026-12-29，离线研究）
+
+**决策**　先用自有消费者验证服务语义，保持 B-123 私有页隔离、交接 PCD 为 0。只替换 EnvDxeEnhanced 无法消除其他原厂模块的 Kernel 依赖。以下是主机模型的下限，尚不足以在 DXE 发布协议或启动原厂固件。
+
+#### 启动顺序与证据
+
+- TB520FU SteamOS 872db5c 的 tb520fuPkg/Include/APRIORI.inc 将 EnvDxeEnhanced 放在 DxeCore、Pcd 之后，早于 CPU、GIC 和 Timer。后续还有 SmemDxe、RamManagerDxe、DALSys 和 UFSDxe。DXE.inc 中有 QcomWDogDxe，不能据此认定早期已有 Kernel.WDog。其 Mu 8d73b66 的 PlatformPei.c 在 CreateFvList 中调用 Scheduler 的锁，不能照搬。
+- 参照 Mu-Silicium 66421cb 的 EFIKernelInterface.h 和 B-121 的 EnvDxeEnhanced.efi（SHA-256 584d41eba0f751eb205ceb216bed2c66b5b751bb6bf679cf5cab62a3ac41da91）。下表为 llvm-objdump-18 -d 的本版 RVA，表偏移均为 AArch64 十六进制。
+
+| 服务 | 已见路径 | 最小建模范围 |
+| --- | --- | --- |
+| Kernel | 118c → 1368 → 6c94，6cd0 查 b5062be7-170b-4a32-be21-689262ff4399，失败可走 6d58 旧 HOB。6cec–6d44 在成功路径复制 +08 至 +40 及 +58 | 首字段 UINT64 Version，表至少 0x60 字节。+28 Mutex、+48 WDog、+50 GetLibVersion、+58 Lock。即使低版本也会读取 +58。以 0x10005 为锁分支测试值，不冒充原厂 1.11。模型缺服务立即失败，不回落旧 HOB |
+| WDog | 14b8 → 7c4c，Kernel 缺失返回 EFI_NOT_FOUND。7c70 附近缓存 +48，不验证子表。9020 异常路径经 7c34 访问子表 +20 ForceBite | 保持 Enable、Disable、SetBiteTimeout、ForcePet、ForceBite、SetPetTimerPeriod 六槽签名。模拟 ForceBite 记为致命失败并停止该用例，其他未建模调用也报告失败。禁止触发硬件或拿 SetWatchdogTimer 顶替 |
+| Lock | 本地 DDRInfoNotifyFlag 为 0 的配置路径 2884 → 2728，27a0 → 6ab4 调匿名 InitLock，27e0 安装配置协议。2a94、2ab0 经 6c2c、6c60 取放锁。另有 89a4 → a7dc，状态不等于 3 时 a804 → bc00 → 6b70 请求 SMEMLOCK，bc34、bc84 转取放锁 | +00 普通、+08 递归初始化返回 EFI_STATUS 和有效句柄，+10 销毁、+18 获取、+20 释放均为 VOID。名字最多 8 字节，同名共享底层对象，匿名隔离。验证所有者、递归层数、引用寿命。1.5 及以上取放路径不能容忍空 Lock |
+| Mutex | 旧版锁分支 6b34 → a530 将名字打包，6a20 等包装器使用 Kernel+28。不能由此推断每次走新版 Lock 都要调用 Mutex | 独立建模线程级非递归互斥。+00 可选 UINT64 ID 返回指针，+08 销毁，+10 获取、+18 限时获取、+20 释放返回有符号 KStatus，+28 查询当前所有者。区分成功、未就绪、参数错误和超时，不能混用 EFI_STATUS |
+
+**离线复核**　在 B121-stock/fv-work/Binaries/tb520fu 下逐个扫描 28 个子目录的 EFI。取 Env 文件偏移 0x7c70 的 12 字节 a00000b4082440f9e0031faa，各文件唯一命中。命中点减 0x24 后，逐个四字节对齐检查 BL 的 PC 相对目标，各有一处直调。抽查 Env 14b8 → 7c4c、SmemDxe 1394 → 1d68、UFSDxe 12ac → 87a8。另以 Env 文件偏移 6cd8、6c44、6a48、6b94 起各 12 字节比对，Kernel 结果检查、Lock 版本检查、Mutex 包装、递归初始化片段分别命中 28、15、15、11 个文件。这只证明存在相同指令片段，不能确定每次启动的执行路径，也不能排除不同编译形式。
+
+#### 用源码替代 Env 的边界
+
+1. 可先保留固定内存图与 432 MiB DXE 堆，独立实验排除 RamManagerDxe。B-121 的 RamManagerDxe/DEBUG/AutoGen.c 有 GetRamPartitions 构造依赖。若保留此驱动，需按 RamManagerLib/RamManager.c 提供 5172ffb5-4253-7d51-c641-a701f973103c，先空缓冲查询返回 EFI_BUFFER_TOO_SMALL，再返回 Base、AvailableLength 等真实分区数据。Env 在 24d4–2520 条件发布。不能虚构可用内存或覆盖保留区。
+2. 可用源码做只读配置样本。ShimLoader.c 的 0x10002 配置接口不能直接替代 Env 的 f318 表 0x10004。其余 27 个文件未发现配置 GUID dc241e53-498b-3b59-ad17-c8b29e6b36a8 字面量，仍需检查间接调用。Env 在 2bf8–2c60 从 DTB Extension HOB 浅拷贝 0x138 字节并发布 0389b776-625f-11eb-83be-c741a913de34。UFSDxe、PmicDxe、Smp2pDxe、I2C、HALIOMMU、SSRDxe、DALTLMM、SdccDxe 都含此 GUID。先核实方法、指针归属与生命周期，不能照抄旧地址。DALSys 的 SMEM 依赖另由 SmemDxe 提供。
+3. 下一步只做主机 ABI 与行为测试。用虚拟所有者和单调时钟覆盖截表、缺槽、同名冲突、普通锁重入、递归平衡、越权释放、超时、销毁后访问及异常停止。禁止在高 TPL 或中断中等待。若将来考虑真实协议，必须先审完其余中断、定时、线程、事件、信号量、自旋锁和多核调用，确保 Env 前唯一注册、回调退出后再释放、ExitBootServices 后无引用。当前不发布协议、不加载原厂 PE。
