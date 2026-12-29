@@ -378,3 +378,70 @@ python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
 - 无真实并发。虚拟时钟采用 64 位 tick，限时参数为 32 位。预设释放恰在截止点时成功，零延迟立即释放，提前释放取消旧事件。无释放计划的无限等待返回 ERR_NOT_READY。以上是模拟策略，不推断原厂时间单位或阻塞语义。
 - exercise.c 用独立异常边界捕获 VOID 操作错误。ForceBite 终止本例，其余五个看门狗调用均报告未建模，不模拟真实复位或喂狗。日志 result 非零表示捕获到预期异常，未捕获或异常类别错误均使测试失败。
 - GCC ASan/UBSan 和静态 ARM64 Linux ELF 在 QEMU user 8.2.2 下各通过 21 次用例执行（含一次异常后重复测试），输出逐行相同。既有 32 项回归通过。未验证真实调度、TPL、硬件或原厂消费者，B-124 的固件限制不变。
+
+### B-126 · DTB Extension、Kernel 调用与 UFS 兼容边界（2026-12-29，静态审计）
+
+```mermaid
+flowchart TD
+    A[分区与安装模拟 B-111] --> B[菜单及虚拟 UFS 只读 ESP B-112/113]
+    B --> C[板级诊断 B-117 未找到匹配 LU0]
+    C --> D[原厂模块离线组装与交接检查 B-118 至 B-122]
+    D --> E[私有 InfoBlk 与服务模拟 B-123 至 B-125]
+    E --> F[当前 B-126 审计真实调用点]
+    F --> G[下一步 主机模拟配置读取和电源通知]
+    G --> H[待解决 前置服务与内存及 DMA 归属]
+    H --> I[获准后 验证板级只读 LU0 与独立 ESP]
+    I --> J[另行授权后 验证安装和双系统启动]
+```
+
+**结论**　单独模拟 UFSDxe 可以先限定四个 DTB 方法和 MpCpu 电源通知，加上 B-125 中的构造与锁语义。不能用这套裁剪表启动整条原厂链。B-125 要求 MpCpu 为空的检查仅适合原测试样本，不能原样用于新的消费者。
+
+#### 审计范围与复核方式
+
+- SteamOS-ARM-Port-TB520FU 872db5c 的 tb520fuPkg/Include/APRIORI.inc 第 18–41 行先后列出 HALIOMMU、IPCC/Smp2p/SSR、RPMh、Clock、TLMM/I2C、PMIC、SDCC 和 UFS。这是调度顺序，不能据此把每个模块都认作 UFS 的直接依赖。docs/tb520fu-uefi-debug.md 的 v8 在 0x3e38 打开设备 WLUN 遇到 NOT READY，不能证明本工程已到此处。该仓的就绪处理改动不解决协议兼容问题。
+- 本地 B121-stock/fv-work/Binaries/tb520fu 下 28 个 EFI，UFSDxe.efi SHA-256 为 6a38102a7c3c1e255f527ef01e7e1bf66ce315b8914f5b6305d8db8f53d56a1f。用 llvm-objdump-18 -d --no-show-raw-insn 从 GUID 引用跟踪 LocateProtocol、输出指针、全局缓存或栈槽、LDR、BR/BLR，再反查 B/BL 调用者。以下 PE 地址及槽位均为十六进制。只给出可定位的静态调用下限，跨函数别名、间接跳转和真实执行频次未穷尽。
+- Mu 的 PlatformPei.c 交接 GUID 为 3a06e1e8-61f6-11eb-bbed-4b476e2ff6a7，载荷是地址。Env 2bf8–2c60 取 HOB+18，浅复制 0x138 字节后以 0389b776-625f-11eb-83be-c741a913de34 发布。按 B-122 换算，uefi_b.img 文件偏移 0x400e8 为版本 0x10002 加 38 个地址。不能把 HOB GUID 当协议 GUID，也不能复制地址后调用。下表 SEC 列为同一镜像的文件偏移。
+
+#### UFSDxe 配置路径
+
+3e38 → a3e0 → a414 → a34c → a360 → b048。首次初始化 b0c0 → 18808 先填 0x1c 字节默认配置。b100 检查 20dec，有需要时 b110 → 18888 向 20df0 写配置。188e0 定位协议，缓存位于 21420。下列槽位共核对 10 处 LDR 和 BLR 指令对，调用后均检查 W0 返回值。
+
+| DTB 槽 | UFSDxe 调用点 | SEC | 由参数、数据和实现推断的用途 |
+| --- | --- | --- | --- |
+| +30 | 18940、18a1c、18a70、18ac4 | 16180 | X0 为节点输出、X1 为路径。查 /soc/storage/ufs%d 和下述三个子节点。SEC 还依赖已初始化的树上下文 |
+| +a8 | 18964 | 273b0 | reg，容量 8 字节，按 4 字节读取。控制器 0 要求首单元 0x01d80000，未见比较第二单元 |
+| +c8 | 189cc、189ec | 27350 | 单字节 FUA_Value、LinkStartupRetryCount，写配置 +14、+15 |
+| +58 | 18a40、18a94、18ae8 | 269d8 | timeout_values 的 ww 容量 8 写 +0c，init_speed_params、perf_speed_params 的 bbbb 容量各 5 写 +0、+5。格式按属性顺序解析，不可把容量 5 当作五个字段 |
+
+- 本地 xbl_config_b.img（SHA-256 1f7a97e17ce3d62648f1fd7a3ee2e76b91597ad79ecbe68e30d067da7e2926c8）中偏移 0xcb18、0x13b30 两个 FDT 均可用 dtc -I dtb -O dts 解码。两者 /soc/storage/ufs0@1D80000 的 reg 为 0x1d80000、0x7000。路径省略单元地址时需处理唯一匹配，不能任取同名前缀。两份的 FUA、重试为 1、5，超时为 2500000、30000000 微秒，两组速度依次为 EnableHighSpeed、NumGears、NumLanes、Rate，值 1、5、2、2。与常规默认值吻合。21428 为 0xf 时 18850 和 18af8 附近有挡位特例。不能据镜像确定开机选了哪棵树。
+- 定位或读取失败可返回 5，基址不符返回 2。b114 失败跳到 b120，成功才置 20dec，二者均继续 10e34。失败不保证回滚早先的字段写入。主机模型应分别测试缺协议、空子槽、错基址、缺属性、属性错序、部分写入和重试。缺协议能进入后续初始化不代表缺方法安全，也不证明默认值可完成读盘。
+
+#### Kernel 子表与电源通知
+
+- UFSDxe 3ccc → 8550，1.5 路径在 85a0 调 Lock+08 创建 UFS_DRVR 递归锁。1538、1570 等经 860c、8640 取放。应补测此八字节名字和初始化失败。86cc–8724 批量复制指针本身不算方法调用。
+- 设备 WLUN 打开后的注册路径 4648–4654 → 8530，Kernel+40 → MpCpu+58 → RegisterPwrTransitionNotify，X0 为 4758，X1 为 1f630 保存的句柄。包装器只检查 Kernel，未检查 MpCpu 或该方法是否为空。注册返回错误时 465c–4670 记录后也经 3e0c 返回成功。缺槽不能等同于显式返回 EFI_UNSUPPORTED。4758 对事件 1/2 分别走 a9fc/aa34（时钟门控与恢复）。只能在主机记录事件和参数，不能执行这些地址或虚报注册成功。
+- 其余子表按 Mu EFIKernelInterface.h 解读。下列均为可见调用路径，不代表必须让这些驱动一起运行。
+
+| 子表 | 调用证据及范围 |
+| --- | --- |
+| MpCpu +40 | RpmhDxe 167c、SdccDxe 3c98 同用 +58。ClockDxe d970 → 2ab4 → 2ac8 调 +10 MpcoreInitDeferredCores，传掩码 0，不能假定为无操作 |
+| Interrupt +08 | IPCCDxe 31bc–3234、SSRDxe 7d0c–7d84 见注册、屏蔽、解屏蔽、配置。IPCC 调用点含 3aa0、3b54、2d14、2d0c |
+| Thread +18 | IPCCDxe 3a68、3aa8、3a84、3a8c 涉及创建、恢复、绑核、分离。SSRDxe 7e2c–7ed8 涉及创建、恢复、退出、当前线程、睡眠、等待结束 |
+| Event +20 | IPCCDxe 初始化、销毁、等待、通知，Smp2pDxe 3a70、3adc、3abc 初始化、等待、通知，SSRDxe 7da4–7e0c 另含限时等待和清除 |
+| Timer +10、Sem +30、Spinlock +38、GetLibVersion +50 | 本次未追到 UFSDxe 直接调用，不等同于全链可删。SMEMLOCK 名称也不足以证明调用 Spinlock 子表 |
+
+#### 其他 DTB 消费者
+
+下表为定位点及跟踪到的槽，包含条件路径和封装函数。不能按 UFSDxe 四槽对其他驱动发布接口。
+
+| 模块 | LocateProtocol | 槽偏移 |
+| --- | --- | --- |
+| HALIOMMU | 4268、51b8，两处缓存分开，51e4 已调用 | 28 30 58 98 a0 a8 b8 f8 |
+| PmicDxe | 7650，例 12300 → 22d0c → 76b8 | 28 30 40 68 70 88 90 98 a0 a8 c8 e0 f8 |
+| DALTLMM | 3120，经 7de0–7e04 | 10 30 38 40 78 80 90 a0 a8 |
+| I2C | 2680，经 7564–7578 | 30 90 98 a0 c8 |
+| Smp2pDxe | 3e6c，栈上接收，3e88 起 | 28 30 a0 f8 |
+| SSRDxe | 1678，16a4 起 | 30 40 90 98 a0 a8 |
+| SdccDxe | 45c8，4634 起 | 30 a0 a8 c8 |
+
+**下一步**　先做独立主机消费者，使用合成节点和本地解析后的字段，无任何固件函数指针。分开验证配置结果、失败后的状态、通知注册拒绝与模拟成功后的上下文寿命。整链还要核实哪些前置模块可排除、HALIOMMU 与 SID 0x60 的归属、Clock/SCM/PlatformInfo 依赖以及映射缺口。保持交接 PCD 为 0，不加载原厂模块。
