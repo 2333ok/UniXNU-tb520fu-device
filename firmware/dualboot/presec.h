@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 
-// Offline SEC contract. The provider supplies relative offsets only, and must
+// SEC diagnostic contract. The provider supplies relative offsets only, and must
 // independently verify the execution level, mapping and access permissions.
 typedef int (*PreRead)(void *, uint32_t, uint32_t *);
 enum { PRE_GROUPS=128, PRE_MAGIC=0x3153504c, PRE_GR0=1, PRE_CB=2 };

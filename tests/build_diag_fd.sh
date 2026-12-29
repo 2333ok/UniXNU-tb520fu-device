@@ -6,8 +6,8 @@ dev=$(realpath "$1")
 out=$(realpath -m "$2")
 profile=diag
 if (( $# != 2 )); then
-    [[ $# == 4 && $3 == --stock-ufs-offline ]] || exit 2
-    profile=stock-ufs-offline
+    [[ $# == 4 && ( $3 == --stock-ufs-offline || $3 == --presec ) ]] || exit 2
+    profile=${3#--}
     root=$(realpath "$4")
     [[ $out == "$root"/build/tb520fu-dev/* && ! -e $out ]] || exit 2
     umask 077
@@ -17,7 +17,7 @@ mu="$dev/uefi-sheng"
 base="$dev/feeds/mu_basecore-8f10084c"
 work="$dev/tb520fu/macos-27.3-26C5035r/tb520fu_macos"
 tree="$work/tree"
-bash "$board/tests/build_diag_boot.sh" "$base" "$out"
+bash "$board/tests/build_diag_boot.sh" "$base" "$out" "$profile"
 export WORKSPACE="$out/fv-work" EDK_TOOLS_PATH="$base/BaseTools"
 export CONF_PATH="$WORKSPACE/Conf" PYTHON_COMMAND=python3 PYTHONDONTWRITEBYTECODE=1
 export CLANG_BIN=/usr/lib/llvm-18/bin/
@@ -33,6 +33,8 @@ git apply "$mu/Resources/MuPatches/Gic-Spurious.patch"
 export PACKAGES_PATH="$WORKSPACE/Platforms/Lenovo:$mu:$tree/package:$tree/drivers/DarwinBoot:$base:$mu/Common/Mu:$mu/Common/Mu_OEM_Sample:$mu/Silicon/Qualcomm:$mu/Silicon/Silicium:$mu/Silicium-ACPI:$mu/Silicium-ACPI/Platforms/Lenovo:$mu/Silicium-ACPI/Silicon/Qualcomm"
 if [[ $profile == stock-ufs-offline ]]; then
     python3 -B "$board/tests/stock_fv.py" prepare "$root"
+elif [[ $profile == presec ]]; then
+    python3 -B "$board/tests/presec/overlay.py" "$mu"
 fi
 build -p Platforms/Lenovo/tb520fuPkg/tb520fu.dsc -a AARCH64 -b DEBUG -t CLANGPDB -n 8 \
     -D FD_BASE=0xa7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=768 -D DEVICE_MODEL=0 \

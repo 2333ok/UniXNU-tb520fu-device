@@ -393,7 +393,8 @@ flowchart TD
     H --> R[B-130 SEC 清理路径与诊断记录离线回放]
     R --> S[B-131 清理前采样与共享 CB 模拟通过]
     S --> T[B-132 EL1 和 EL2 独立诊断导出验证]
-    T --> K[尚缺二次引导时的 CPU 页表与 DMA 归属证据]
+    T --> U[B-133 独立板级诊断已打包 待实测]
+    U --> K[尚缺二次引导时的 CPU 页表与 DMA 归属证据]
     K --> I[获准后 验证板级只读 LU0 与独立 ESP]
     I --> J[另行授权后 验证安装和双系统启动]
 ```
@@ -621,3 +622,32 @@ python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
 - 读取虚拟 CPU 的 CurrentEL 和相应 SCTLR，测试入口只接受本模拟机的 EL1/EL2、MMU 关闭条件。未授权路径的读回调计数为零。随后只对测试程序自有 RAM 数组授予模拟访问。依次检查不支持的几何、轮次错配、篡改槽位、保存空间少一字节和完整记录。失败用例只在测试程序内继续下一项，不执行任何真实初始化。
 - 合成 SID 0x60 与 0x1c03 共享 CB3。EL1、EL2 均输出三副本和 LPS1 STOP 后进入 WFI，超时由主机结束。串口各 12490 字节，轮次 79，解码均得 SHARED、一个同 CB 流且归到 XBL Display 候选。EL1 和主机输出 SHA-256 均为 b6ff75dd926d5383f1321d05c2f145390c6ff134d88eee3999a1b118dcd15610。EL2 保留实际模拟异常级，校验值随之改变。50 项 Python 双系统回归通过。
 - **真实板级边界**　虚拟 UART、RAM 和 WFI 只适合模拟。真实固件接入仍暂停。设备验证需要先核实板级接入时的异常级、当前页表和访问许可、可保留缓冲区以及不经过清理的安全返回条件。不得把 WFI 当作平板退出方案，不得将模拟许可直接移植或用旧诊断 FD 代替。没有生成可上机的镜像。
+
+### B-133 · 板级 SEC 只读路由诊断（2026-12-29，待实机）
+
+本次允许真实 UEFI 接入。仅 `--presec` 使用独立的 Lanai/Mu SEC 构建副本，不改变默认固件、现有开发树或 B-121 原厂实验配置。镜像在 `build/B133-verified/B133-presec.img`，1,777,664 字节，SHA-256 为 `546eadbbabcd160fe21f232e481ea385bd531fc29841137399e7f18e3b040fa2`。仅供本机无损临时引导。禁止刷写，不含原厂 UFSDxe 或独占接管驱动。
+
+#### 实际执行路径
+
+1. 在独立 FV 工作区复制 Mu 66421cb 的 SEC，核验关键输入。移除对 PlatformSecLib 的链接，将本版 Lanai 的空汇编初始化替换为 nop，在 SecMain 中原 PlatformInitialize 的位置调用 LapisBefore。此时已经建栈并设置异常向量，还未初始化 HOB 与 DXE。省略整个 ArmSmmuDetach 路径。后续继续既有内存、显示与菜单初始化。
+2. 仅读 EL1/EL2 且 SCTLR.M 清零时的 SMMU GR0。限定 0x15000000 首个 4 KiB 页内的 CR、ID0/1/2、GFSR、SMR 和有效项的 S2CR。两轮对照，最多 128 项。未授予 CB 寄存器权限，不读 SCTLR_CB、页表基址、UFS 控制器或磁盘。EL 或 MMU 条件不符拒绝采样。仅当同级同步读异常的 ELR 精确指向探测 load 时返回拒读，其他异常走原路径。不能排除异步 SError、总线挂起或保留原映射后影响后续 DXE 的风险。
+3. 内存初始化完成后通过 1120 字节 GUID HOB 交接元数据和 LPS1。ReadyToBoot 校验 HOB、构建标记和 CRC，显示最多八个同 CB 槽，完整槽表通过 B-118 的 LPR2 追加到已有 ramoops console。仅写预留诊断内存，不覆盖已满或环形日志。记录不可用时以屏幕为准。若无法早期读取则可能没有可解码记录。此配置不执行原 UFS ReadBlocks 检测。
+4. 屏显约 8 秒。沿用 B-117 已核验的重启专用 FAT，菜单唯一项 Restart to Android，配置 5 秒倒计时。返回行为仍需实测。未使用 B-132 的 WFI 停机路径。
+
+#### 构建和验证
+
+工作区根目录运行，以下各输出路径须为新目录。每次构建生成新标记，打包同一 FD 使用相同输入。
+
+```bash
+b=build/tb520fu-dev
+t=work/tb520fu/tests
+bash "$t/build_diag_fd.sh" "$b/dual" "$b/B133-b" --presec "$PWD"
+bash "$t/presec/board.sh" "$b/B133-b" "$b/B133-sim2"
+bash "$t/presec/pack.sh" "$b/B133-b" build/B133-verified
+python3 -B -m unittest discover -s "$t" -p 'test_dualboot*.py'
+```
+
+- DEBUG FD SHA-256 `c048af5a5adad2e6497b196b6c5344593571d9f77e92f1748aee9478d04c0211`。压缩 FV 676696 / 3145728，解压 FV 3698688 / 4194304。解包复核 FD 入口 0xa838、向量 0xa200 到 0x1020、唯一采样 load 0x1004、SecEntry 的 DIR64 重定位和 SEC 代码，未链接清理库。BootShim、DTB、UNXNFAT1 与 B-117 相同，解压 FAT 只含菜单配置。两次打包一致，旧基线哈希未变。
+- 50 项 Python 回归和旧诊断编译通过。QEMU virt 的 EL1、EL2 在模拟 RAM 上使用相同探测汇编，非对齐同步读异常恢复成功。AAVMF 用合成 HOB 验证截断、错误长度、ReadyToBoot、屏显、模拟 console 和报告 CRC。未在虚拟机执行整块联想固件。仿真 CB3 与 0x1c01 为测试值。
+- 实测前记录当前 boot_id 和 pstore 基线，确认设备身份、电量、槽状态及 Windows 副本 SHA。建议录像。识别 `TB520FU / PRE-SEC` 和 `Build e824aae2`。本构建标记用于筛选镜像，同一镜像多次启动仍须核对 boot_id 和日志来源。ROUTE_ONLY 为唯一翻译路由且未采 CB 控制寄存器。即使 peers 为零也不证明独占。NONE、MULTIPLE、GLOBAL_FAULT、DENIED、CHANGED、GEOMETRY 均需单独记录，不能作为接管依据。
+- 重启后保存原始二进制 console，单组记录用 `python3 -B work/tb520fu/scripts/read-presec.py /path/to/console.bin build/tb520fu-dev/B132-verified/check/host.txt --epoch 0xe824aae2`。多组记录先核实来源，不默认取最后一组。

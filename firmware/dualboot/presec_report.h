@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#pragma once
+#include <PiDxe.h>
+#include <Guid/HobList.h>
+#include "presec_epoch.h"
+#include "presec.c"
+#include "presec_board.h"
+#include "presec_log.h"
+
+static EFI_SYSTEM_TABLE *sys;
+static EFI_BOOT_SERVICES *bs;
+static DiagReport report, envelope;
+static void logText(const char *s) { append(&report,s); }
+static void show(const char *key, UINT32 v) {
+    char hex[9]={0};
+    hex8(hex,v);
+    logText(key);
+    logText(hex);
+}
+static int equalGuid(const EFI_GUID *a,const EFI_GUID *b) {
+    for (unsigned i=0;i<16;i++) if (((const UINT8 *)a)[i]!=((const UINT8 *)b)[i]) return 0;
+    return 1;
+}
+static const LapisHandoff *findSample(const void *list, UINTN bound) {
+    EFI_GUID key=LAPIS_PRE_GUID;
+    const LapisHandoff *found=NULL;
+    const UINT8 *ptr=list;
+    if (!ptr || ((UINTN)ptr&7)) return NULL;
+    for (unsigned i=0;i<16384 && bound>=8;i++) {
+        const EFI_HOB_GENERIC_HEADER *hdr=(const void *)ptr;
+        UINTN n=hdr->HobLength;
+        if (n<8 || n>bound || (n&7)) return NULL;
+        if (hdr->HobType==EFI_HOB_TYPE_END_OF_HOB_LIST) return n==8 ? found : NULL;
+        if (hdr->HobType==EFI_HOB_TYPE_GUID_EXTENSION) {
+            const EFI_HOB_GUID_TYPE *g=(const void *)ptr;
+            if (n<sizeof(*g)) return NULL;
+            if (equalGuid(&g->Name,&key)) {
+                if (found || n!=sizeof(*g)+sizeof(*found)) return NULL;
+                found=(const void *)(g+1);
+            }
+        }
+        ptr+=n;
+        bound-=n;
+    }
+    return NULL;
+}
+
+static int render(const LapisHandoff *h, volatile Console *c, unsigned capacity) {
+    logText("TB520FU / PRE-SEC   SID 0060   GR0 only   /   Android menu in 8s\r\n");
+    show("Build ",PRE_EPOCH);
+    report.status=EFI_NOT_FOUND;
+    if (!h) { logText("   NO HOB\r\n"); return 0; }
+    const PreRecord *r=&h->record;
+    report.status=EFI_COMPROMISED_DATA;
+    if (!pre_valid(r) || h->version!=1 || h->sum!=pre_meta(h) ||
+        (r->epoch && r->epoch!=PRE_EPOCH)) {
+        logText("   INVALID HOB\r\n");
+        return 0;
+    }
+    show("   EL ",h->el); show("   SCTLR ",h->sctlr);
+    show("\r\nReads ",h->reads); show("   failed offset ",h->failed);
+    static const char *const names[]={"DENIED","GEOMETRY","INVALID","CHANGED",
+        "NONE","MULTIPLE","BYPASS","FAULT","ROUTE_ONLY","DISABLED","TRANSLATED",
+        "SHARED","MASKED","GLOBAL_FAULT"};
+    logText("\r\nLAPIS PRESEC "); logText(names[r->state]);
+    show("   CR ",r->cr); show("   GFSR ",r->gfsr);
+    show("\r\nID0 ",r->id0); show("   ID1 ",r->id1); show("   ID2 ",r->id2);
+    if (r->state>=PRE_NONE && r->epoch==PRE_EPOCH && r->el==h->el) {
+        show("\r\nMatches ",r->matches); show("   slot ",r->first);
+        if (r->matches==1 && r->first<PRE_GROUPS) {
+            show("   CB ",r->bank);
+            show("\r\nSMR ",r->slot[r->first].smr); show("   S2CR ",r->slot[r->first].route);
+            show("   display alias ",r->displayAlias);
+            show("\r\nPeers ",r->peers); show("   Lanai display peers ",r->displayPeers);
+            unsigned printed=0;
+            for (unsigned i=0;i<PRE_GROUPS && printed<8;i++) {
+                PreSlot p=r->slot[i];
+                if (i==r->first || !(p.smr>>31) || (p.route&0x30000) ||
+                    (p.route&255)!=r->bank) continue;
+                show("\r\nPeer ",i); show("   SMR ",p.smr); show("   S2CR ",p.route);
+                printed++;
+            }
+        }
+        report.status=EFI_SUCCESS;
+    }
+    logText("\r\nNo CB register reads. DMA ownership unknown.\r\n");
+    return pre_format(&envelope,r,PRE_EPOCH) && retain(c,capacity,&envelope);
+}
+
+static int boardReport(void) {
+    EFI_GUID hob=HOB_LIST_GUID;
+    const void *list=NULL;
+    for (UINTN i=0;i<sys->NumberOfTableEntries;i++) {
+        EFI_CONFIGURATION_TABLE *t=sys->ConfigurationTable+i;
+        if (equalGuid(&t->VendorGuid,&hob)) { list=t->VendorTable; break; }
+    }
+#ifdef LAPIS_BOARD_RAMOOPS
+    return render(findSample(list,0x200000),(volatile Console *)(UINTN)0xa2000000,
+                  0x200000-sizeof(Console));
+#else
+    static UINT32 mock[4096];
+    return render(findSample(list,0x200000),(volatile Console *)mock,sizeof(mock)-sizeof(Console));
+#endif
+}

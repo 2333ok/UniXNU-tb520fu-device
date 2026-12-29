@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Optional FV driver. Keep all logging independent of the availability of ConOut.
 #define LAPIS_BOOT_REPORT 1
+#ifdef LAPIS_PRESEC
+#include "presec_report.h"
+#else
 #include "ufs_diag.c"
+#endif
 #include <Guid/EventGroup.h>
 #include <Protocol/GraphicsOutput.h>
 #include <Uefi/UefiInternalFormRepresentation.h>
@@ -44,6 +48,9 @@ static void EFIAPI run(EFI_EVENT event, VOID *context) {
     (void)context;
     bs->CloseEvent(event);
     if (report.magic) return;
+#ifdef LAPIS_PRESEC
+    int saved=boardReport();
+#else
     logText("TB520FU   /   UFS read-only diagnostic     Continue in 8 seconds\r\n");
     report.status=entry(self,sys);
     line("RESULT",EFI_ERROR(report.status) ? "CHECK" : "OK");
@@ -54,6 +61,7 @@ static void EFIAPI run(EFI_EVENT event, VOID *context) {
 #else
     static UINT32 mock[4096];
     int saved=retain((volatile Console *)mock,sizeof(mock)-sizeof(Console),&report);
+#endif
 #endif
     logText(saved ? "Console record appended\r\n" : "Console record skipped\r\n");
     report.checksum=crc((UINT8 *)report.text,report.used);

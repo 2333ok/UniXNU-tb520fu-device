@@ -11,6 +11,10 @@ flags=(-target aarch64-pc-windows-msvc -Wall -Wextra -Werror -Oz -ffreestanding
 sed '/^#include "GraphicsConsole.h"/c#include <Uefi.h>\n#include <Uefi/UefiInternalFormRepresentation.h>' \
     "$base/MdeModulePkg/Universal/Console/GraphicsConsoleDxe/LaffStd.c" > "$out/font.c"
 clang-18 "${flags[@]}" -c "$out/font.c" -o "$out/font.obj"
+if [[ ${3:-} == presec ]]; then
+    python3 -c 'import secrets; print("#define PRE_EPOCH",hex(secrets.randbelow(0xfffffffe)+1)+"u")' > "$out/presec_epoch.h"
+    flags+=(-DLAPIS_PRESEC -I"$out")
+fi
 for name in Report VmReport; do
     extra=()
     if [[ $name == Report ]]; then extra=(-DLAPIS_BOARD_RAMOOPS); fi
