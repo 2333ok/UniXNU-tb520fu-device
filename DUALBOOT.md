@@ -390,7 +390,8 @@ flowchart TD
     E --> F[B-126 审计真实调用点]
     F --> G[B-127 主机模拟配置读取和电源通知通过]
     G --> H[B-128 至 B-129 离线选树、映射与裁剪回放通过]
-    H --> K[尚缺二次引导时的 CPU 页表与 DMA 归属证据]
+    H --> R[B-130 SEC 清理路径与诊断记录离线回放]
+    R --> K[尚缺二次引导时的 CPU 页表与 DMA 归属证据]
     K --> I[获准后 验证板级只读 LU0 与独立 ESP]
     I --> J[另行授权后 验证安装和双系统启动]
 ```
@@ -546,3 +547,27 @@ python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
 #### 结果与边界
 
 x86-64 ASan/UBSan 与 ARM64 Linux QEMU user 的配置、IORT、模拟诊断三组输出分别一致。Python 双系统回归 38 项通过。static.log 最后一行的 Runtime blocked 是预期结果。复查 B-117 的 report.bin 为 MMIO SKIP，尚无该次二次引导的活跃页表、SMR/S2CR/CB 共享关系和在途 DMA 证据。不能把离线通过解释为可安全挂接 UFS。保留 B-121 的不引导限制。
+
+### B-130 · SEC 会改变待观察的 SMMU 路由（2026-12-29）
+
+**时间边界**　ReadyToBoot 的 before 只早于 LU0 枚举，晚于 SEC 和此前全部 DXE 初始化。即使将来看到 UNMATCHED，也不能据此断言 XBL 没有配置 SID 0x60。禁止用现有 B-121 镜像验证。仅让诊断应用只读，不能保证整个固件不改 SMMU。
+
+- SteamOS 872db5c 的 tb520fu.dsc 第 34 行包含 LanaiPkg.dsc.inc。本地 Mu 66421cb 同名文件第 75 行绑定 Lanai PlatformSecLib。以本地实际链接表和 FD 为准，不外推 SteamOS 发行镜像。
+- 本地 SecEntry 经 PlatformInitialize 调用 ArmSmmuDetach。B-121 Sec.efi 中 0x10dc 起的四个保留值为 1c00、1c01、1c04、1c06。0x10fc 查询 SMMU 区，失败跳过。若成功，按 SMR 掩码判断保留流，0x11d8、0x11e4 依次调用 Gr0Write 设置 FAULT 并取消有效位。未被保留的上下文还有清理 TTBR0/1、TCR 等路径。已核对 FD 中 [0x10dc,0x1328) 与 Sec.efi 及 B-117 打包记录所指的 B-116 FD 逐字节一致。未证明哪条分支曾在设备上执行。
+- 用本地库的 SkipStream、DetachAll 原始选择逻辑，替换所有 I/O 为内存数组和调用计数。精确 SID 60、CB3 无共享时，模拟 S2CR=20003、SMR=60 且触发释放。与显示共用 CB3 时流仍被移除，CB3 保留。掩码 1c60 同时覆盖显示时流也保留。空表仍遍历释放，构造 17 个重复显示匹配时只保留前 16 个不同 CB。后两项为边界模拟，不代表硬件现状。
+- scripts/audit-lapis-log.py 只读单组 LPR2，复用原恢复器。多组、损坏或截断拒绝，缺映射、忙队列、共享、前后变化、无 LU0 等报告异常。退出 0 只代表所列字段一致，1 表示观测缺失或异常，2 表示格式或输入错误。没有启动编号，须另存镜像哈希、启动时间、原始导出及其哈希。B-117 旧文本无 LPR2，明确拒绝。不能从日志推算活跃 CPU 页表、IOVA、软件所有者或证明 DMA 静止。
+
+从工作区根目录运行，输出目录须不存在。只编译 Linux 主机与 ARM64 用户态程序，不执行固件。
+
+```bash
+T=$PWD/build/tb520fu-dev/B125/tools/usr
+export LD_LIBRARY_PATH=$T/lib/x86_64-linux-gnu QEMU_AARCH64=$T/bin/qemu-aarch64
+bash work/tb520fu/tests/ufs_config/replay.sh build/tb520fu-dev/B130-verified
+python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
+# 单次启动的离线导出
+python3 -B work/tb520fu/scripts/audit-lapis-log.py /path/to/console.bin
+```
+
+x86-64 ASan/UBSan 与 ARM64 QEMU user 的 13 组合成记录逐字节一致。14 组合法 CRC 变异、5 组 SEC 对照、43 项 Python 回归及 B-129 全套离线审计通过。记录由原 snapshot 和 retain 生成，介质、回调及 GPT 结果均为合成。
+
+**上机前阻断**　现有 FV 驱动没有提供 MMIO LoadOptions 的调用者。仅重跑旧镜像仍无法取回 SEC 前状态。后续板级工作须在任何清理前核实当前 EL、CPU 映射和读取许可，区分交接原貌、SEC 后、厂商初始化后及读盘前后。未明确访问权限的区域跳过，未明确在途 DMA 与共享关系前不得清理或接管。仅增补 SID 白名单不能解决共享、掩码和其余 CB 的归属问题。本轮未接入固件，未动原厂驱动和设备。
