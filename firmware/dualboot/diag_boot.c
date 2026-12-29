@@ -52,7 +52,7 @@ static void EFIAPI run(EFI_EVENT event, VOID *context) {
 #ifdef LAPIS_BOARD_RAMOOPS
     int saved=retain((volatile Console *)(UINTN)0xa2000000,0x200000-sizeof(Console),&report);
 #else
-    static UINT32 mock[2048];
+    static UINT32 mock[4096];
     int saved=retain((volatile Console *)mock,sizeof(mock)-sizeof(Console),&report);
 #endif
     logText(saved ? "Console record appended\r\n" : "Console record skipped\r\n");

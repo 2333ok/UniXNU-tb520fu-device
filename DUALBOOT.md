@@ -187,7 +187,7 @@ bash "$D/build_diag_fd.sh" build/tb520fu-dev/dual "$T"
 bash "$D/check_diag_boot.sh" build/tb520fu-dev/dual "$T" build/B112
 ```
 
-FD 在 fv-work/Build/tb520fuPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd，两个场景各有 report.png、ufs.log 和 scsi.log。FD 不是可直接引导的 Android 镜像。当前尚未验证真实控制台、BDS 时序、看门狗余量和重启留存。
+FD 在 fv-work/Build/tb520fuPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd，两个场景各有 report.png、ufs.log 和 scsi.log。FD 不是可直接引导的 Android 镜像。B-117 已确认实机屏显及重启留存，但旧文本存在位差。精确 BDS 时序、看门狗余量及新版留存待验证。
 
 ### B-118 · 联想 UFSDxe 移植评估（仅主机）
 
@@ -210,3 +210,16 @@ python3 -B work/tb520fu/tests/check_lapis_stock_ufs.py repos/SteamOS-ARM-Port-TB
 UFSDxe 的 DEPEX 为 TRUE，不能保证入口运行成功。PE 含 Clock、PlatformInfo、SCM、Qseecom、BlockIo/2 等 GUID，静态常量不能区分发布和消费。参考 v8 在设备 WLUN 0xd0 的 ufs_open 返回空，sense 02/04/02，UFS.c:2168 断言。参考在 RVA 0xa468 用 START STOP UNIT 请求 active，改变设备状态。本次只校验原始 8 字节。v10 走到 UFS FAT 也不能证明本工程能复用。还需单独审核参考 ClockDxe 的 CESTA 重入、SPMI observer 和访问门控、PmicDxe 冷初始化延后及 GICv3 异常中断处理。
 
 建议先做默认关闭的离线 FV 配置，核对完整派发表、内存图、重复 GUID、解压空间与回调，再按实证裁剪。现有 3 MiB 压缩 FD 余量 2467880 字节，不能直接用原始 PE 大小推断可装入。后续只在确认唯一 LU0、介质和协议来源后复用单块读取。厂商初始化可能主动操作硬件，即使上层只读也须单独评审。本轮未注入厂商模块、应用补丁或开启独占模式。
+
+### B-118 · ramoops 冗余记录
+
+每次追加一组 LPR2，三份各 4160 字节，共 12480 字节。仅向空白或合法线性 console 追加，空间不足时整组跳过。每份含 LPR2A/B/C、截断标志、8 位十六进制长度、16 位十六进制 EFI 状态、换行、正文、8 位十六进制 CRC32 和换行。校验覆盖至正文末尾，副本编号按空格处理，尾部填充不参与。独立于 EFI 配置表的正文 CRC。
+
+保留二进制原件，不能经文本转换。以下命令从工程根目录运行，第二条需要本地 B-116 和 B-117 对照样本，第一条的输入为后续导出的 console 文件。
+
+```bash
+python3 -B work/tb520fu/scripts/read-lapis-log.py console-ramoops-0
+python3 -B work/tb520fu/tests/check_diag_recovery.py build/B118/check-log build/B116/final/missing/ufs.log build/B117/report.bin
+```
+
+至少需要一个可定位的副本标记和完整组空间。优先使用校验一致的有效副本。三份校验均失败时逐位多数表决并重新验 CRC，成功显示 crc_ok=0/3。拒绝冲突、重叠歧义或无法校验的结果。CRC 不提供真实性保证，不能修复旧版无校验文本、整组丢失或相同位置的共同损坏。B-117 六处位差仅用于回放，不能据此还原当时的真实状态。

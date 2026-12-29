@@ -20,14 +20,7 @@ static uint32_t le(const uint8_t *p) {
     return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-static uint32_t crc(const uint8_t *p, unsigned n) {
-    uint32_t v = UINT32_MAX;
-    while (n--) {
-        v ^= *p++;
-        for (int i = 0; i < 8; i++) v = (v >> 1) ^ ((v & 1) ? 0xedb88320u : 0);
-    }
-    return ~v;
-}
+#include "diag_crc.h"
 
 static int label(const uint8_t *e, const char *s) {
     for (int j = 56; j < 128; j += 2) {
