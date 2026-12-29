@@ -81,24 +81,37 @@ static inline int stage0_fdt_matches_any(
 	return 0;
 }
 
-/* Unknown or repeated mode declarations must stay on the Android path. */
+/* Unknown or repeated mode declarations must stay on the Android path.
+ * Uses explicit byte checks (no .rodata initializers) so Stage 0 stays pure .text. */
+static inline int lapis_is_mode_prefix(const stage0_u8 *p, unsigned len)
+{
+	return len >= 17u &&
+	       p[0] == 'a' && p[1] == 'n' && p[2] == 'd' && p[3] == 'r' &&
+	       p[4] == 'o' && p[5] == 'i' && p[6] == 'd' && p[7] == 'b' &&
+	       p[8] == 'o' && p[9] == 'o' && p[10] == 't' && p[11] == '.' &&
+	       p[12] == 'm' && p[13] == 'o' && p[14] == 'd' && p[15] == 'e' &&
+	       p[16] == '=';
+}
+
+static inline int lapis_is_mode_normal(const stage0_u8 *p, unsigned len)
+{
+	return len == 23u && lapis_is_mode_prefix(p, len) &&
+	       p[17] == 'n' && p[18] == 'o' && p[19] == 'r' &&
+	       p[20] == 'm' && p[21] == 'a' && p[22] == 'l';
+}
+
 static inline int lapis_normal_args(const stage0_u8 *p, unsigned n)
 {
-	const char key[] = "androidboot.mode=";
-	const char normal[] = "androidboot.mode=normal";
 	unsigned seen = 0, i = 0;
 	while (i < n) {
-		unsigned start = i, j = 0;
+		unsigned start = i;
 		while (i < n && p[i] != ' ' && p[i] != '\t') {
 			if (p[i] < 32 || p[i] > 126)
 				return 0;
 			++i;
 		}
-		while (j < i - start && j < sizeof(key) - 1 && p[start + j] == key[j])
-			++j;
-		if (j == sizeof(key) - 1) {
-			if (seen++ || i - start != sizeof(normal) - 1 ||
-			    !stage0_fdt_has_token(p + start, i - start, normal, sizeof(normal) - 1))
+		if (lapis_is_mode_prefix(p + start, i - start)) {
+			if (seen++ || !lapis_is_mode_normal(p + start, i - start))
 				return 0;
 		}
 		++i;
