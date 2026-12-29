@@ -387,9 +387,9 @@ flowchart TD
     B --> C[板级诊断 B-117 未找到匹配 LU0]
     C --> D[原厂模块离线组装与交接检查 B-118 至 B-122]
     D --> E[私有 InfoBlk 与服务模拟 B-123 至 B-125]
-    E --> F[当前 B-126 审计真实调用点]
-    F --> G[下一步 主机模拟配置读取和电源通知]
-    G --> H[待解决 前置服务与内存及 DMA 归属]
+    E --> F[B-126 审计真实调用点]
+    F --> G[B-127 主机模拟配置读取和电源通知通过]
+    G --> H[下一步 核对前置服务与内存及 DMA 归属]
     H --> I[获准后 验证板级只读 LU0 与独立 ESP]
     I --> J[另行授权后 验证安装和双系统启动]
 ```
@@ -445,3 +445,22 @@ flowchart TD
 | SdccDxe | 45c8，4634 起 | 30 a0 a8 c8 |
 
 **下一步**　先做独立主机消费者，使用合成节点和本地解析后的字段，无任何固件函数指针。分开验证配置结果、失败后的状态、通知注册拒绝与模拟成功后的上下文寿命。整链还要核实哪些前置模块可排除、HALIOMMU 与 SID 0x60 的归属、Clock/SCM/PlatformInfo 依赖以及映射缺口。保持交接 PCD 为 0，不加载原厂模块。
+
+### B-127 · 独立 UFS 配置消费者与电源通知（2026-12-29）
+
+仅在 Linux 用户态运行。tests/ufs_config 使用已有 Mu 源树内的 libfdt 和 B-125 的模拟锁。脚本先校验 B-126 的 xbl_config_b.img 全文件 SHA-256，按固定偏移和长度提取两份 FDT 到新的构建目录。不会把原厂二进制加入仓库。主机和 ARM64 Linux 模拟器使用同一组输入和断言。
+
+从工作区根目录执行。输出路径必须未使用。使用系统 qemu-aarch64 时可省略前两行。
+
+```bash
+T=$PWD/build/tb520fu-dev/B125/tools/usr
+export LD_LIBRARY_PATH=$T/lib/x86_64-linux-gnu QEMU_AARCH64=$T/bin/qemu-aarch64
+bash work/tb520fu/tests/ufs_config/check.sh build/tb520fu-dev/B127-recheck
+bash work/tb520fu/tests/kernel_sim/check.sh build/tb520fu-dev/B127-kernel-recheck
+python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
+```
+
+- config.c 仅接收本地方法地址。静态核对 0x138 字节表的 +0x30、+0x58、+0xa8、+0xc8 槽位和 0x1c 字节配置布局。方法签名是主机模型。按唯一节点匹配省略单元地址的路径，检查字段名、顺序、大小、字节序与输出容量。只覆盖 UFS0 的 ww 和 bbbb。五字节速度区只写前四字节。按 B-126 仅用 reg 首单元判定基址。
+- exercise.c 对两棵树分别清空正常默认值后验证十次调用的结果，另测平台值 15 的挡位特例。所有负例仅修改内存副本。按调用序号 1–10 分别触发节点歧义、错误基址、FUA 宽度错误、重试属性缺失、超时节点缺失、属性错序、初始速度节点缺失、挡位缺失、性能速度节点缺失、速率缺失。各次失败均可重试，第 11 次用完整树成功。成功后缓存命中。attempt 保留部分结果，active 只在全部成功时提交。这是主动增加的隔离，不能推断原厂有同样的回滚语义。
+- power.c 克隆 B-125 的本地表，独立增加 MpCpu +0x58 注册及 +0x60 注销，后者用于模型清理。仅允许一个活动实例。显式拒绝注册时 attach 返回 EFI_UNSUPPORTED，设备上下文仍存活，需要 detach。缺槽时直接拒绝。回调只记录 OFF/ON，不执行硬件操作。通过同名 UFS_DRVR 递归锁别名嵌套进入，切换虚拟所有者后再验证释放平衡。通知在途时禁止拆除与重入。注销失败保留上下文，成功后拒绝迟到事件，重新绑定不写旧对象。
+- 两份原厂树、十处失败及恢复、通知生命周期在 x86-64 GCC ASan/UBSan 与静态 ARM64 Linux QEMU user 下通过，输出一致。B-125 的 21 次执行及 32 项双系统回归通过。没有加载原厂 PE、发布真实协议或验证 DMA、真实多核并发、UFS 初始化和块读取。下一步仍需确认固件前置依赖与资源归属。
