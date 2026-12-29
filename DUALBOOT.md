@@ -83,3 +83,24 @@ python3 -B -m unittest discover -s "$D/tests" -p 'test_dualboot*.py'
 ```
 
 四项虚拟机测试覆盖默认倒计时复位、上下键选择后进入 XNU 请求接收器、无加载协议返回菜单和关机。结果目录含串口日志和 handoff.png。接收器检查 GPT 分区类型和名称、两个分区参数、持久化选项、DBRDISK1 魔数和打开内核后的 Mach-O 魔数，完整文件一致性由 B-111 校验。
+
+## B-113　从 UEFI UFS LUN 0 识别独立 ESP
+
+仅在主机和 AAVMF 验证。设备版 `LapisUfs.efi` 是独立 ARM64 Boot Service Driver，依赖前置 UFS 驱动发布整盘 Block I/O。没有改动板级 DSC、启动默认项、NVRAM 或 Android 分区。**未集成真机固件，不能把测试程序或模拟盘用于平板。**
+
+- 参考 [OnePlus 的 UFS 加载器](https://github.com/yzddmr6/onepluspad-2pro-macos/tree/c5dee36fa8637bc6b558168fc0609f5ae8750547/firmware/ufs-loader) 的 GPT、ESP 切片及协议发布流程。SM8750 的时钟、SMMU 和 DMA 地址不能直接用于 SM8650。
+- [TB520FU SteamOS](https://github.com/wnduddld0513/SteamOS-ARM-Port-TB520FU/tree/872db5c/external-and-mods/tb520fu/uefi/Platforms/Lenovo/tb520fuPkg/Include) 的 APRIORI 和 DXE 清单依赖联想 UFSDxe。这里沿用固件提供块设备的分层，不分发厂商二进制，不执行 WLUN START STOP UNIT。
+- `firmware/dualboot/lapis_ufs.c` 只接受末端为 UFS LUN 0 的单实例设备路径，要求唯一匹配的固定整盘、4 KiB 块、60884992 块。缺失返回 EFI_NOT_FOUND，多个匹配返回 EFI_NO_MAPPING。通过对齐中转区按块读取，检查 MediaId。只对新发布的切片拒绝写入，不能限制其他驱动通过原始句柄访问。
+- `lapis_esp.h` 验证保护 MBR、主备 GPT 的位置、CRC、磁盘 GUID 一致性、表项镜像、分区顺序、范围及唯一分区 GUID。仅接受规划器的 19 项布局，第 17 项是唯一 EFI 类型的 macos_esp，检查 FAT32 参数后发布只读 Block I/O、PartitionInfo 和独立设备路径。没有任意 FAT 卷回退。GPT 和 BPB 检查不能认证启动文件。
+- 真机下一步需先核实平台是否暴露标准 UFS 路径和整盘、主备 GPT 几何及 FAT 驱动，确认现有分区枚举不会歧义。板上若缺少提供者，仍需适配 SM8650 传输层或兼容的固件驱动。板级选择器还需显式使用所发布的句柄加载菜单。保持 TB520FU_ENABLE_UFS=0。
+
+沿用上一节生成的带接收器的模拟盘。需要 clang/lld 18、xxd、GCC、mtools、带 ufs 和 ufs-lu 的 QEMU 8.2 及 AAVMF。在工程根目录运行，输出使用专用目录。
+
+```bash
+D=work/tb520fu
+T=build/ufs-lab
+bash "$D/tests/build_ufs_checks.sh" build/tb520fu-main/feeds/mu_basecore-8f10084c/MdePkg/Include "$T"
+python3 -B "$D/tests/check_ufs_qemu.py" "$T" build/menu-lab/probe/menu.sim
+```
+
+主机 ASan/UBSan 测试直接使用规划器输出，覆盖原始布局、两种容量、逐块读取失败、表损坏、CRC 正确但语义异常、路径及边界。虚拟机用只读 virtio 小盘启动 Probe.efi，独立的 QEMU PCI UFS 控制器承载只读 menu.sim。仅测试程序包含 PCI、控制器寄存器和 DMA 操作，按 AAVMF virt 的一致性及恒等映射假设运行。它将编译出的 LapisUfs.efi 原样交给 LoadImage 和 StartImage，并检查无提供者、多候选、介质变化、重复加载、越界和写保护。通过切片的设备路径加载 EFI/BOOT/BOOTAA64.EFI，再选择 macOS，由 B-112 接收器校验。检查 ufs.log 和 scsi.log，仅允许 LUN 0 的 READ CAPACITY(10) 和 READ(10)。测试不执行 XNU。
