@@ -10,6 +10,8 @@ class OfflineVolume(unittest.TestCase):
     def setUp(self):
         self.board = fv.regions(Path(__file__).resolve().parents[1] /
                                 'firmware/overlay/Platforms/Lenovo/tb520fuPkg')
+        self.board.pop('UFS_HCI')
+        self.board.pop('UFS_GCC')
         self.ids = [str(UUID(int=n)) for n in range(1, 41)]
         order = b''.join(UUID(g).bytes_le for g in self.ids)
         self.files = [(fv.APRIORI, 2, [(25, order)])]

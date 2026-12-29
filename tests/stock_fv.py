@@ -8,6 +8,8 @@ import sys
 import struct
 from uuid import UUID
 
+import lapis_hob
+
 PKG = Path('Platforms/Lenovo/tb520fuPkg')
 FV = Path('Build/tb520fuPkg/DEBUG_CLANGPDB/FV')
 REPORT = '468680b5-5d02-4944-80eb-3ccf13b593a1'
@@ -91,7 +93,11 @@ def layout(local, ref, fd, fv):
         check(local[name] == ref[name], name+' mismatch')
     check(local['UEFI_FD'] == (0xa7100000, 0x300000) and fd == 0x300000, 'FD bounds')
     check(0 < fv <= local['FV_Region'][1], 'decompressed FV overflow')
-    check(local['UFS_HCI'] == (0x1d84000, 0x3000), 'UFS HCI mismatch')
+    check(local['FD_Reserved'] == (0xa7000000, 0x100000), 'original SEC reservation')
+    check(local['SMMU'] == (0x15000000, 0x200000), 'SMMU window')
+    for addr, size in local.values():
+        for base, length in ((0x1d84000, 0x3000), (0x177000, 0x1000)):
+            check(addr+size <= base or addr >= base+length, 'unexpected UFS HCI/GCC mapping')
     check(local['Ramoops_Reserved'] == (0xa2000000, 0x400000), 'console/pmsg')
     check(sum(local['DXE_Heap']) <= 0xd3000000, 'rmtfs collision')
     return local['FV_Region'][1] - fv
@@ -166,10 +172,22 @@ def protocol_check(modules):
         print('GUID', label, ','.join(hits))
 
 
-def verify(a):
+def verify_handoff(a):
     fd = (FV/'SILICIUM_UEFI.fd').read_bytes()
     fv = (FV/'FVMAIN.Fv').read_bytes()
-    spare = layout(regions(PKG), regions(a['inc'].parent), len(fd), len(fv))
+    board = lapis_hob.compiled_map((FV.parent/'AARCH64/Sec.efi').read_bytes(), fd)
+    declared = regions(PKG)
+    for name in ('UFS_HCI', 'UFS_GCC'):
+        declared.pop(name)
+    check(board == declared, 'compiled region list or range')
+    lapis_hob.validate(a, board, FV.parent)
+    spare = layout(board, regions(a['inc'].parent), len(fd), len(fv))
+    print('Compiled SEC regions', len(board), 'SMMU present, UFS HCI/GCC absent')
+    return len(fd), fv, spare
+
+
+def verify(a):
+    fd_size, fv, spare = verify_handoff(a)
     parse = runpy.run_path(str(a['script']))['files']
     files = list(parse(fv))
     modules = dispatch(files, expected_ids(a['order']+'UFSDxe.inf'))
@@ -194,7 +212,7 @@ def verify(a):
                     hits = ['PcdDxe-self/APRIORI']
                 print('PUSH', name, token, ','.join(hits))
         prev[name] = pe
-    print('FD bytes', len(fd), 'FV bytes', len(fv), 'FV reserve remaining', spare)
+    print('FD bytes', fd_size, 'FV bytes', len(fv), 'FV reserve remaining', spare)
     print('OFFLINE ONLY: 40 APRIORI entries, 28 original vendor modules, no BDS')
     print('Unresolved: XBL HOBs disabled, SID ownership, protocol publication, vendor init')
 
@@ -207,6 +225,8 @@ if __name__ == '__main__':
     data = audit(root)
     if mode == 'prepare':
         prepare(data)
+    elif mode == 'handoff':
+        verify_handoff(data)
     elif mode == 'verify':
         verify(data)
     else:

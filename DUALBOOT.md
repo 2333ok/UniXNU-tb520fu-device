@@ -273,3 +273,19 @@ bash "$D/check_diag_boot.sh" "$B/dual" "$T" build/B112
 | SPMI 0x3668、0x6f00 | v17 整体停用破坏 PmicDxe 注册依赖，v21 写通道仍外部中止。需保留协议并限制访问。v22 含驱动保护和配套异常处理，参考仅主机验证。不能单搬两个 PE 位置，亦不能断定缩减链必经同一写路径。 |
 | ClockDxe 0x7d3c | v6 显示丢失，v8 跳过重复 CESTA 后达到 UFS。保留时钟服务，列为显示交接候选，尚无单变量证据证明是 UFS 必需条件。 |
 | UFSDxe 0xa468 | v8 设备 WLUN 0xd0 返回 02/04/02，v10 已越过此处并到达 FAT。若遇同一状态，优先评估条件式 START STOP UNIT active。参考替换会主动改变电源状态，当前只读阶段不采用。 |
+
+### B-121 · 离线 XBL 交接与已编译内存表验证
+
+B-119 的独立构建命令现自动运行 tests/lapis_hob.py 中的检查。也可从工程根目录复核已有的本地构建，不需要设置 PACKAGES_PATH。
+
+```bash
+root=$PWD
+T=build/tb520fu-dev/B121-stock
+(cd "$T/fv-work" && python3 -B "$root/work/tb520fu/tests/stock_fv.py" handoff "$root")
+python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
+```
+
+- 仅支持已锁定的 lapis 原厂 ELF 和当前 ARM64 DEBUG 布局。原厂 SEC 首 MiB 排除末页邮箱，按有限的 15 条指令窗口解析两个直接注册模式，核对 GUID、版本、对齐、表边界及入口是否落在代码段。不调用原厂函数。EnvDxeEnhanced 的四个 HOB GUID 和实际 PlatformPeiLib AutoGen.h 另行校验。
+- 命令成功表示符合已知的**离线配置**。预期同时出现 XBL static inputs PASS 和 EnvDxe handoff BLOCKED。当前 PCD 为 0，PlatformPei 不提供 InfoBlk HOB，不能引导。check_hobs 只模拟指针型 GUID HOB 的结构与值，不读取真实运行时列表。没有验证 InfoBlk 内容、调度器存活、DMA 路由或硬件访问权限。
+- 从 Sec.efi 的 PE 和最终 FD 的 SEC TE 数据段分别提取 72 字节一项的描述表。两表逐字节核对，源文件只用于对照期望集合与范围。48 项包含 SMMU，静态映射不覆盖 UFS_HCI 或 UFS_GCC。映射数量、属性或范围异常需先检查编译开关与 ABI。不能据此推断动态映射。
+- 主机测试覆盖候选缺失与重复、版本及地址异常、HOB 长度与终止、空指针、重复 GUID 和意外 MMIO 覆盖。AAVMF 仍按 B-119 步骤使用模拟诊断驱动，未运行原厂 FD。未开启原厂补丁、独占接管或 XBL HOB。
