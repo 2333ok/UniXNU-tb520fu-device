@@ -7,14 +7,16 @@
 enum { U_SKIP, U_CLOCK, U_DENIED, U_INVALID, U_OFF, U_FATAL, U_MCQ,
        U_PENDING, U_RUNNING, U_STOPPED, U_NOT_READY, U_CHANGE };
 enum { GDSC, AXI, AHB, AGGR, ICE_CLK, CAP, VER, HCE, HCS, IRQ, IE, CFG,
-       DB, TM, RUN, TMRUN, U_WORDS };
+       DB, TM, RUN, TMRUN, AHIT, UTRLBA, UTRLBAU, UTRLCNR, UTMRLBA, UTMRLBAU,
+       U_WORDS };
 typedef struct { uint32_t state, failed, word[U_WORDS]; } UfsPoint;
 typedef struct { UfsPoint point[2]; uint32_t changed, sum; } UfsTrace;
 typedef int (*UfsFetch)(uint32_t,uint32_t *);
 static const uint32_t ufs_address[U_WORDS]={
     0x177004,0x177018,0x177024,0x1770e4,0x177074,
     0x1d84000,0x1d84008,0x1d84034,0x1d84030,0x1d84020,0x1d84024,
-    0x1d84300,0x1d84058,0x1d84078,0x1d84060,0x1d84080
+    0x1d84300,0x1d84058,0x1d84078,0x1d84060,0x1d84080,
+    0x1d84018,0x1d84050,0x1d84054,0x1d84064,0x1d84070,0x1d84074
 };
 static inline int ufs_get(UfsPoint *p,UfsFetch read,unsigned i) {
     if (!read(ufs_address[i],&p->word[i])) p->state=U_DENIED;
@@ -71,7 +73,7 @@ static inline void ufs_point(UfsPoint *p,UfsFetch read) {
         if (!ufs_get(p,read,CFG)) return;
         if (w[CFG]&1) { p->state=U_MCQ; return; }
     }
-    for (unsigned i=DB;i<=TMRUN;i++) if (!ufs_get(p,read,i)) return;
+    for (unsigned i=DB;i<=UTMRLBAU;i++) if (!ufs_get(p,read,i)) return;
     uint32_t end;
     if (!read(ufs_address[HCE],&end)) { p->failed=ufs_address[HCE]; p->state=U_DENIED; return; }
     if (end!=w[HCE]) { p->state=U_CHANGE; return; }

@@ -72,17 +72,21 @@ def decode(data, all_slots=False):
     return rows, [(i, *slots[i], display(i)) for i in (slots if all_slots else hits + peers)]
 
 
-def hci_report(data):
-    need(len(data) == 152 and zlib.crc32(data[:-4]) == int.from_bytes(data[-4:], 'little'),
+def hci_report(data, version=1):
+    words = 16 if version == 1 else 22
+    point_len = 2 + words
+    total_ints = 2 * point_len + 2
+    need(len(data) == total_ints * 4 and zlib.crc32(data[:-4]) == int.from_bytes(data[-4:], 'little'),
          'HCI CRC or size')
-    values = struct.unpack('<38I', data)
+    values = struct.unpack(f'<{total_ints}I', data)
     names = 'SKIP CLOCK DENIED INVALID HCE_OFF FATAL MCQ PENDING RUNNING STOPPED NOT_READY CHANGED'.split()
-    keys = 'gdsc axi ahb aggr ice cap ver hce hcs is ie cfg db tm run tmrun'.split()
+    keys = ('gdsc axi ahb aggr ice cap ver hce hcs is ie cfg db tm run tmrun'
+            + ('' if version == 1 else ' ahit utrlba utrlbau utrlcnr utmrlba utmrlbau')).split()
     rows = []
-    for label, base in [('A', 0), ('B', 18)]:
+    for label, base in [('A', 0), ('B', point_len)]:
         state, failed = values[base:base+2]
         need(state < len(names), 'HCI state')
-        w = values[base+2:base+18]
+        w = values[base+2:base+point_len]
         if state in (7, 8, 9, 10):
             need(not failed and w[7] & 1 and not w[9] & 0x71880 and
                  not (w[5] & (1 << 30) and w[11] & 1), 'HCI mode')
@@ -92,9 +96,9 @@ def hci_report(data):
         raw = ' '.join(f'{k}={v:08x}' for k, v in zip(keys, w))
         gate = ' AHB_HWCG_OFF' if w[2] == 0x80000003 else ''
         rows.append(f'HCI {label} {names[state]}{gate} offset={failed:x} {raw}')
-    delta = sum(1 << i for i in range(16) if values[i+2] != values[i+20])
-    need(values[36] == (delta if values[18] else 0), 'HCI delta')
-    return rows + [f'HCI delta={values[36]:04x}']
+    delta = sum(1 << i for i in range(words) if values[i+2] != values[i+2+point_len])
+    need(values[2*point_len] == (delta if values[point_len] else 0), 'HCI delta')
+    return rows + [f'HCI delta={values[2*point_len]:06x}' if version > 1 else f'HCI delta={values[2*point_len]:04x}']
 
 
 def extract(blob, epoch, extra=None):
@@ -106,10 +110,12 @@ def extract(blob, epoch, extra=None):
         groups = recover(blob)
         need(len(groups) == 1, 'ambiguous boot records')
         _, _, frame = groups[0]
-        match = re.fullmatch(rb'LAPIS PRESEC ([0-9a-f]{2192})\r\n(?:LAPIS HCI1 ([0-9a-f]{304})\r\n)?', frame[31:])
+        match = re.fullmatch(rb'LAPIS PRESEC ([0-9a-f]{2192})\r\n(?:LAPIS HCI([12]) ([0-9a-f]{304}|[0-9a-f]{400})\r\n)?', frame[31:])
         need(frame[5] == 48 and match, 'bad wrapper')
         if match[2]:
-            rows = hci_report(bytes.fromhex(match[2].decode('ascii')))
+            ver = int(match[2].decode('ascii'))
+            need(len(match[3]) == (304 if ver == 1 else 400), 'HCI hex length')
+            rows = hci_report(bytes.fromhex(match[3].decode('ascii')), ver)
             if extra is not None:
                 extra.extend(rows)
         data = bytes.fromhex(match[1].decode('ascii'))

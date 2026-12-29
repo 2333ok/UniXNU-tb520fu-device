@@ -52,7 +52,7 @@ static int render(const LapisHandoff *h, volatile Console *c, unsigned capacity)
     if (!h) { logText("   NO HOB\r\n"); return 0; }
     const PreRecord *r=&h->record;
     report.status=EFI_COMPROMISED_DATA;
-    if (!pre_valid(r) || h->version!=2 || h->ufs.sum!=crc((const uint8_t *)&h->ufs,sizeof(h->ufs)-4) || h->sum!=pre_meta(h) ||
+    if (!pre_valid(r) || h->version!=3 || h->ufs.sum!=crc((const uint8_t *)&h->ufs,sizeof(h->ufs)-4) || h->sum!=pre_meta(h) ||
         (r->epoch && r->epoch!=PRE_EPOCH)) {
         logText("   INVALID HOB\r\n");
         return 0;
@@ -114,11 +114,14 @@ static int render(const LapisHandoff *h, volatile Console *c, unsigned capacity)
         show(" HCS ",w[HCS]); show(" CFG ",w[CFG]);
         show("\r\nIS ",w[IRQ]); show(" IE ",w[IE]); show(" DB ",w[DB]); show(" TM ",w[TM]);
         show(" RUN ",w[RUN]); show(" TMR ",w[TMRUN]);
+        show("\r\nRING ",w[UTRLBAU]); show(":",w[UTRLBA]);
+        show(" TM ",w[UTMRLBAU]); show(":",w[UTMRLBA]);
+        show(" AHIT ",w[AHIT]); show(" CNR ",w[UTRLCNR]);
     }
     show("\r\nDelta ",h->ufs.changed);
-    logText("   DMA ownership unknown.\r\n");
+    logText("   DMA ownership unknown.");
     if (!pre_format(&envelope,r,PRE_EPOCH)) { logText(" FORMAT SKIP\r\n"); return 0; }
-    append(&envelope,"LAPIS HCI1 ");
+    append(&envelope,"LAPIS HCI2 ");
     const uint8_t *raw=(const uint8_t *)&h->ufs;
     for (unsigned i=0;i<sizeof(h->ufs);i++) {
         char digits[]={"0123456789abcdef"[raw[i]>>4],"0123456789abcdef"[raw[i]&15],0};

@@ -9,7 +9,7 @@ typedef struct {
     PreRecord record;
     UfsTrace ufs;
 } LapisHandoff;
-_Static_assert(sizeof(LapisHandoff)==1272,"HOB size");
+_Static_assert(sizeof(LapisHandoff)==1320,"HOB size");
 static inline uint32_t pre_meta(const LapisHandoff *h) {
     return crc((const uint8_t *)h,20)^h->record.checksum^h->ufs.sum;
 }

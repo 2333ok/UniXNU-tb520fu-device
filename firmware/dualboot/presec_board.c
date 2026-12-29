@@ -35,7 +35,7 @@ void LapisBefore(LapisHandoff *h) {
     el>>=2;
     if (el==1) __asm__ volatile("mrs %0, sctlr_el1":"=r"(ctl));
     if (el==2) __asm__ volatile("mrs %0, sctlr_el2":"=r"(ctl));
-    h->version=2;
+    h->version=3;
     h->el=(uint32_t)el;
     h->sctlr=(uint32_t)ctl;
     h->reads=0;

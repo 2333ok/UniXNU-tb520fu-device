@@ -43,7 +43,7 @@ EFI_STATUS EFIAPI test(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     // Exercise maximum display density and a completely full ring.
     hciReads=0; ufs_trace(&h->ufs,fakeHci,1);
     h->ufs.sum=crc((const uint8_t *)&h->ufs,sizeof(h->ufs)-4);
-    h->version=2; h->el=1; h->reads=524; h->failed=UINT32_MAX;
+    h->version=3; h->el=1; h->reads=524; h->failed=UINT32_MAX;
     h->record.id0=(1u<<27)|128;
     for (unsigned i=2;i<128;i++) h->record.slot[i]=(PreSlot){0x80001000+i,4};
     h->record.checksum=digest(&h->record);
@@ -63,7 +63,7 @@ EFI_STATUS EFIAPI test(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     pre_capture(&h->record,&input);
     hciReads=0; ufs_trace(&h->ufs,fakeHci,1);
     h->ufs.sum=crc((const uint8_t *)&h->ufs,sizeof(h->ufs)-4);
-    h->version=2; h->el=1; h->reads=18; h->failed=UINT32_MAX;
+    h->version=3; h->el=1; h->reads=18; h->failed=UINT32_MAX;
     h->sum=pre_meta(h);
     if (findSample(&fixture,sizeof(fixture)-1) || findSample(NULL,0) ||
         findSample(&fixture,sizeof(fixture))!=h) return EFI_ABORTED;

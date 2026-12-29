@@ -64,6 +64,9 @@ int main(void) {
     for (unsigned i=DB;i<=TMRUN;i++) {
         init(); values[i]=1; expect(i<=TM?U_PENDING:U_RUNNING);
     }
+    init(); values[UTRLBA]=0x88001000; flip=UTRLBA;
+    ufs_trace(&t,fetch,1);
+    assert(t.point[0].state==U_STOPPED && t.point[1].state==U_STOPPED && t.changed==(1u<<UTRLBA));
     ufs_trace(&t,fakeHci,1);
     assert(t.changed==(1u<<DB) && t.point[0].state==U_PENDING && t.point[1].state==U_STOPPED);
     puts("HCI gates, fault injection, MCQ, queue activity and transition PASS");

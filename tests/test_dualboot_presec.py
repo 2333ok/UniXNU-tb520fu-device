@@ -38,6 +38,25 @@ class TestPresec(unittest.TestCase):
         with self.assertRaises(ValueError):
             reader['hci_report'](trace[:-4] + bytes(4))
 
+    def test_hci2_export(self):
+        a = [8, 0, 0xf822f800, 1, 0x80000003, 1, 0x4001, 0xf5c7031f, 0x400, 1,
+             0x10f, 0x400, 0, 0, 0, 0, 1, 0, 0, 0x88001000, 0, 0, 0x88002000, 0]
+        b = a.copy()
+        raw = struct.pack('<49I', *a, *b, 0)
+        trace = raw + struct.pack('<I', zlib.crc32(raw))
+        text = b'LAPIS PRESEC ' + record().hex().encode() + b'\r\nLAPIS HCI2 ' + trace.hex().encode() + b'\r\n'
+        body = b'LPR2 0%08x%016x\n' % (len(text), 10) + text
+        frame = (body + b'%08x\n' % zlib.crc32(body)).ljust(4160)
+        blob = b''.join(frame[:4] + bytes([c]) + frame[5:] for c in b'ABC')
+        extra = []
+        self.assertEqual(extract(blob, 77, extra), record())
+        self.assertIn('RUNNING AHB_HWCG_OFF', extra[0])
+        self.assertIn('utrlba=88001000', extra[0])
+        self.assertIn('utmrlba=88002000', extra[1])
+        self.assertEqual(extra[2], 'HCI delta=000000')
+        with self.assertRaises(ValueError):
+            reader['hci_report'](trace[:-4] + bytes(4), 2)
+
     def test_match(self):
         self.assertEqual(decode(record())[1], [(0, 96, 0, 0, 3, False)])
 
