@@ -223,3 +223,25 @@ python3 -B work/tb520fu/tests/check_diag_recovery.py build/B118/check-log build/
 ```
 
 至少需要一个可定位的副本标记和完整组空间。优先使用校验一致的有效副本。三份校验均失败时逐位多数表决并重新验 CRC，成功显示 crc_ok=0/3。拒绝冲突、重叠歧义或无法校验的结果。CRC 不提供真实性保证，不能修复旧版无校验文本、整组丢失或相同位置的共同损坏。B-117 六处位差仅用于回放，不能据此还原当时的真实状态。
+
+### B-119 · 独立原厂 UFS 离线配置
+
+仅供主机核对。**不要引导、分发或刷写此 FD。** 它不含 BDS，无法触发正常的 ReadyToBoot 路径。原厂驱动可能改变时钟、电源和存储状态。未复制 SteamOS 的四项厂商 PE 补丁，没有引入独占驱动。
+
+在 WSL 工程根目录运行。要求 B-118 的本地备份、SteamOS 872db5c 和准备好的 dev 依赖。选用尚不存在的输出目录，内部包含私有二进制文件。省略最后两个参数即沿用源码诊断配置，默认构建不需要原厂输入。
+
+```bash
+set -e
+D=work/tb520fu/tests
+B=build/tb520fu-dev
+T="$B/stock-ufs-lab"
+python3 -B -m unittest discover -s "$D" -p 'test_dualboot*.py'
+bash "$D/build_diag_fd.sh" "$B/dual" "$T" --stock-ufs-offline .
+bash "$D/check_diag_boot.sh" "$B/dual" "$T" build/B112
+```
+
+- tests/stock_fv.py 在新建的 fv-work 中生成二进制 INF、DSC 和 FDF。按参考 APRIORI 截取至 UFSDxe 的 40 项，含 12 项源码和 28 项原厂模块。追加 LapisReport 供打包校验。仅保留原厂 DiskIoDxe、PartitionDxe，排除源码按键 SPMI 访问者、IortDtDxe、独占路径和菜单。不改变源树 overlay。
+- 从压缩 FD 解出实际 FV，核对 FFS 文件表、APRIORI GUID 序列、PE 字节和 DEPEX。用 DEC 检查 Clock、SCM、PlatformInfo、DiskIo、BlockIo、BlockIo2 的 GUID 分布。53 次 PUSH 有 52 次在更早的 PE 找到对应常量。PcdDxe 对 gEfiPcdProtocolGuid 的引用在自身，源码 Pcd.c 发布它，APRIORI 允许优先调度。静态检查无法确定运行时协议生产者、句柄数量或控制器所有权。
+- 本轮压缩 FD 使用 553584 / 3145728 字节，解压 FV 占 2859008 / 4194304 字节。FVMAIN 的 99% 是自动取整后的卷内占用。保持原 FD、栈、SEC/Sched 堆、SMEM 和 FV 预留位置。保留 console+pmsg 共 4 MiB，DXE 堆在 0xd3000000 截止，不照搬参考的 0xd3a00000 末端。静态区间通过不代表实际解压临时空间和运行时分配已验证。
+- AAVMF 仅运行测试版诊断驱动和模拟 UFS，分别验证可读 LU0 和缺失候选路径。主机另行解析离线固件并按派发表回放。下阶段先检查 PcdBuildXblHobs=FALSE 与 EnvDxeEnhanced 对交接数据的要求、SID 0x60 归属和原厂初始化副作用。禁止把该离线配置作为可启动版本。
+- 对照默认 DEBUG FD，发现两个实质文件 GUID 冲突。DiskIoDxe（6b38f7b4-ad98-40e9-9093-aca2b5a253c4）和 PartitionDxe（1fa1f39e-feff-4aae-bd7b-38a070a3b609）与原厂同 GUID、不同 PE。两配置各自只保留一份，并按字节校验离线版使用的原厂 PE。默认配置的 52 个 FFS GUID 与 B-118 一致，28 个原厂 PE 无一出现在默认卷。不同输出目录的 DEBUG 二进制不保证逐字节复现。

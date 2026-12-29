@@ -4,6 +4,15 @@ set -euo pipefail
 board=$(cd "$(dirname "$0")/.." && pwd -P)
 dev=$(realpath "$1")
 out=$(realpath -m "$2")
+profile=diag
+if (( $# != 2 )); then
+    [[ $# == 4 && $3 == --stock-ufs-offline ]] || exit 2
+    profile=stock-ufs-offline
+    root=$(realpath "$4")
+    [[ $out == "$root"/build/tb520fu-dev/* && ! -e $out ]] || exit 2
+    umask 077
+    mkdir "$out"
+fi
 mu="$dev/uefi-sheng"
 base="$dev/feeds/mu_basecore-8f10084c"
 work="$dev/tb520fu/macos-27.3-26C5035r/tb520fu_macos"
@@ -22,10 +31,13 @@ cp "$out"/LapisReport.{efi,depex} .
 cp -r "$base/ArmPkg" .
 git apply "$mu/Resources/MuPatches/Gic-Spurious.patch"
 export PACKAGES_PATH="$WORKSPACE/Platforms/Lenovo:$mu:$tree/package:$tree/drivers/DarwinBoot:$base:$mu/Common/Mu:$mu/Common/Mu_OEM_Sample:$mu/Silicon/Qualcomm:$mu/Silicon/Silicium:$mu/Silicium-ACPI:$mu/Silicium-ACPI/Platforms/Lenovo:$mu/Silicium-ACPI/Silicon/Qualcomm"
+if [[ $profile == stock-ufs-offline ]]; then
+    python3 -B "$board/tests/stock_fv.py" prepare "$root"
+fi
 build -p Platforms/Lenovo/tb520fuPkg/tb520fu.dsc -a AARCH64 -b DEBUG -t CLANGPDB -n 8 \
     -D FD_BASE=0xa7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=768 -D DEVICE_MODEL=0 \
     -D ENABLE_SECUREBOOT=0 -D MEMORY_PROTECTION=TRUE -D SHIP_MODE=FALSE \
-    -D BUILDID_STRING=tb520fu-diag-dev -D LAPIS_BOOT_REPORT=1
+    -D BUILDID_STRING=tb520fu-$profile-dev -D LAPIS_BOOT_REPORT=1
 python3 - "$out" <<'PY'
 import hashlib
 import lzma
@@ -52,3 +64,6 @@ if ffs[18] != 7 or ffs[27:30] != bytes.fromhex('130608') or ffs.count(driver) !=
     raise SystemExit('unexpected driver type, dependency or executable')
 print('LapisReport DEBUG FD verified',hashlib.sha256(fd).hexdigest())
 PY
+if [[ $profile == stock-ufs-offline ]]; then
+    python3 -B "$board/tests/stock_fv.py" verify "$root"
+fi
