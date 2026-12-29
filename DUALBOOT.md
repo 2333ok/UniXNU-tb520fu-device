@@ -188,3 +188,25 @@ bash "$D/check_diag_boot.sh" build/tb520fu-dev/dual "$T" build/B112
 ```
 
 FD 在 fv-work/Build/tb520fuPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd，两个场景各有 report.png、ufs.log 和 scsi.log。FD 不是可直接引导的 Android 镜像。当前尚未验证真实控制台、BDS 时序、看门狗余量和重启留存。
+
+### B-118 · 联想 UFSDxe 移植评估（仅主机）
+
+B-117 实机见到诊断屏和重启菜单，未找到匹配 LU0。该 FD 没有联想驱动。对照 SteamOS-ARM-Port-TB520FU @872db5c 的 stock-inventory.json、APRIORI.inc、DXE.inc、docs/tb520fu-uefi-debug.md。用以下命令核对本地备份，仅在内存解析，不提取或执行厂商模块。
+
+```bash
+D=build/tb520fu-dev/dual
+python3 -B work/tb520fu/tests/check_lapis_stock_ufs.py repos/SteamOS-ARM-Port-TB520FU inputs/tb520fu/{partitions/uefi_b.img,device-dump/live.dtb} --xbl inputs/tb520fu/partitions/xbl_config_b.img --dec $D/uefi-sheng/Silicon/Qualcomm/QcomPkg/QcomPkg.dec $D/feeds/mu*/MdePkg/MdePkg.dec
+```
+
+本机 uefi_b 和 xbl_config_b 按 ELF 最后一个文件段末尾取前 2905116 和 222756 字节，SHA-256 均匹配参考清单。分区尾部填充不参与此比较，未验证参考 boot.img。到 UFSDxe 为止 28 个厂商 PE 共 2400256 字节，原始 PE 和 DEPEX 均匹配。完整顺序由脚本锁定。下表按派发顺序列出核对重点，不能由此推出最小依赖集。
+
+| 阶段 | 参考模块 | 移植前需验证 |
+|---|---|---|
+| 环境 | EnvDxeEnhanced 至 HALIOMMU | SEC 交接、HOB、SMEM、保留内存和 SID 0x60 归属 |
+| 资源 | ULogDxe 至 ICBDxe | IPCC、CmdDb、RPMh、NPA、电压、时钟及互连可用性 |
+| 平台 | ShmBridgeDxeLA 至 PmicDxe | SCM、TLMM、I2C、SPMI 权限及与现有按键驱动的访问冲突 |
+| 块设备 | DiskIoDxe、PartitionDxe、SdccDxe、UFSDxe | 与源码版重复的驱动只能保留一套，逐个确认协议安装者及回调来源 |
+
+UFSDxe 的 DEPEX 为 TRUE，不能保证入口运行成功。PE 含 Clock、PlatformInfo、SCM、Qseecom、BlockIo/2 等 GUID，静态常量不能区分发布和消费。参考 v8 在设备 WLUN 0xd0 的 ufs_open 返回空，sense 02/04/02，UFS.c:2168 断言。参考在 RVA 0xa468 用 START STOP UNIT 请求 active，改变设备状态。本次只校验原始 8 字节。v10 走到 UFS FAT 也不能证明本工程能复用。还需单独审核参考 ClockDxe 的 CESTA 重入、SPMI observer 和访问门控、PmicDxe 冷初始化延后及 GICv3 异常中断处理。
+
+建议先做默认关闭的离线 FV 配置，核对完整派发表、内存图、重复 GUID、解压空间与回调，再按实证裁剪。现有 3 MiB 压缩 FD 余量 2467880 字节，不能直接用原始 PE 大小推断可装入。后续只在确认唯一 LU0、介质和协议来源后复用单块读取。厂商初始化可能主动操作硬件，即使上层只读也须单独评审。本轮未注入厂商模块、应用补丁或开启独占模式。
