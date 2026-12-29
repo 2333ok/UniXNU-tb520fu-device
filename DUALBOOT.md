@@ -749,3 +749,15 @@ python3 -B "$D/scripts/read-presec.py" after.bin "$B/B132-verified/check/host.tx
 ~~~
 
 51 项 Python 双系统单测与 B-138 两轮记录解码通过。`board.sh`（`build/tb520fu-dev/B139-sim2`）主机 HCI ASan/UBSan 门控与故障注入、QEMU EL1/EL2 同步异常恢复与策略门控、AAVMF 128 槽满环屏显及 HOB/LPR2 CRC（`AHB HWCG/OFF`、`HCI A PENDING`、`HCI B STOPPED`、`Delta 00001000`）与主机 32 位 `CR` 逐位负例均通过。FD 编译与回拆通过，FVMAIN 剩余 `3440` 字节（`FVMAIN_COMPACT` `677680 / 3145728`）。最终产物 `build/B139-final/B139-presec.img` 共 `1777664` 字节，epoch `0x0b4e6a1f`，镜像 SHA-256 `4bd12848fa2e4de4b63ed121de9420ae360147d7e11d2d5fc8e2fefbfea5b54f`，FD SHA-256 `fe3b2f4eb07f1c0a5cc0d2dccb7c6229f6003cf22fe2bc341e03dee12a85468e`。DTB、只读返回 Android 菜单 FAT 与历史基线镜像哈希均一致。DMA 归属仍未知，保持纯只读，无刷写、无独占接管、未上机、未推送。
+
+### B-140 · B-139 首次实机读通清理前 UFS HCI（2026-12-29）
+
+使用已核验的 `build/B139-final/B139-presec.img`（epoch `0x0b4e6a1f`，SHA-256 `4bd12848fa2e4de4b63ed121de9420ae360147d7e11d2d5fc8e2fefbfea5b54f`）在 `HA2437CC`（`lapis`，`current-slot: b`，`unlocked: yes`，`snapshot-update-status: none`，电量 100%）无损临时引导一次，随后自动返回 PixelOS PRC `1795845872` B 槽（`boot_id` 由 `94e1a22f-4c29-4bc8-9441-6466c72d466e` 变为 `b71e532e-e129-4d45-af98-29e94816e42d`，ADB/su `uid=0` 正常）。Windows 临时副本已清理。无刷写、无寄存器写入、无独占接管。
+
+- **SMMU 与路由**：EL1，`SCTLR=0x30d01988`，`Reads=474`（`0x1da`），`failed offset=ffffffff`，`CR=0x00290406`（`MA=9`、`MT=0`），`GFSR=0`，`ID0=0x4c017e6b`、`ID1=0x60000047`、`ID2=0x00005111`，`CB0 SCTLR=0x0a9f00e0`（`M=0`），六条有效路由（槽 `00..05`）与 B-136/B-138 一致，SID `0x60` 唯一指向 CB0、无共享槽。
+- **GCC 时钟与 UFS HCI（A/B 两轮完全一致，`Delta=00000000`）**：
+  - `GDSC=0xf822f800`、`AXI=0x00000001`、`AHB=0x80000003`（`AHB HWCG/OFF` 路径下访问 `0x1d84008` `VER` 及后续 HCI 寄存器无同步异常或挂起）、`AGGR=0x00000001`、`ICE=0x00004001`。
+  - `CAP=0xf5c7031f`（支持 MCQ bit 30、32 传输槽、8 任务槽、64 位地址、加密）、`VER=0x00000400`（UFSHCI 4.0）、`HCE=0x00000001`（控制器已使能）、`HCS=0x0000010f`（`DP=UTRLRDY=UTMRLRDY=UCRDY=1`，`UPMCRS=1`）、`CFG=0x00000000`（**传统单门铃模式，未启 MCQ**）。
+  - `IS=0x00000400`（仅 `UCCS`，无致命错误位 `0x71880`）、`IE=0x00000000`、`DB=0x00000000`、`TM=0x00000000`、**`RUN=0x00000001`（`UTRLRSR=1`，传输队列仍处于运行使能态）**、`TMR=0x00000000`（`UTMRLRSR=0`），两轮状态均为 **`RUNNING`**。
+- **证据与校验**：现场屏显照片存档于 `build/B140/screen.jpg`（SHA-256 `33eb57341c3b651869e14862e02bafa8dc812432541a37650fcfc859e08672a8`），回读 `build/B140/after.bin`（`482875` 字节 = `0x72d7b + 0x30c0`，SHA-256 `e17bcb57eb55e623457626c8d1681df3d0707ebcb29b7aab3d774741f4f01340`，与设备一致）。原始三副本 `crc_ok=1/3`（`offset=470395`），解码通过 LPR2、LPS1、HCI1 三层 CRC，且 `build/B140/report.txt` 与照片逐字一致。
+- **结论边界**：首次在实机 SEC 清理前直接证实 UFS 控制器处于 `HCE=1`、`CFG=0`（传统模式）、`HCS=0x10f`、`UTRLRSR=1`（`RUNNING`）的热移交状态，但两轮 `DB=0`/`TM=0` 与 `CB0 M=0` 仍不能证明 DMA 已排空或确定描述符环基址（`UTRLBA`/`UTMRLBA`）及软件所有者。继续保持独占关闭，下一步先在只读范围内核查描述符环基址及内存区域归属，并对照原厂 UFSDxe/DXE 交接前置条件。
