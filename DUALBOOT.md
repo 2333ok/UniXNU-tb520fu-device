@@ -321,3 +321,17 @@ python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
 - 首先保留 PCD=0。在独立主机模型中分开校验保留地址、可写属性、头部、长度及已知内嵌指针。只在合成私有页模拟初始化，未知字段和回调默认拒绝。拒绝直接清空原厂页、重复 HOB、跨页或未终止字符串。用自有测试消费者模拟写入并比较邻接哨兵。当前实际只验证了合成头部编码和指针 HOB，没有完整页样本。
 - 对不含原厂驱动的模拟环境单独构造 InfoBlk HOB。禁止 GetXblHobAddresses、CreateFvList、旧 Scheduler/DTB Extension 以及旧 Kernel 协议回退。真实固件若检测到既有同名接口需先确认来源，无法证明则停止派发。不要让测试消费者的成功自动放行原厂驱动。
 - 若必须执行原厂 Env，先审核本地实现的 Kernel 协议可行性，逐项覆盖 WDog、Mutex、Lock 与异常路径，包括失败语义和退出生命周期。更小的备选方案是只实现下游所需的源码协议并保留静态内存图，分别核实 RAM Partition、配置和 SMEM 的使用者，未确认前不派发 RamManagerDxe 或 UFS。两种方案均未实现。维持 B-119/B-121 仅供离线和 DMA 归属未定的限制。
+
+### B-123 · 私有 InfoBlk 页与独立模拟消费者
+
+tests/infoblk/ 只编译主机测试与 AAVMF 应用。无需任何联想二进制。下列命令从工程根目录运行，最后一级输出目录必须尚不存在，依赖已准备好的 dev Mu 头文件与 B-112 QEMU/AAVMF。
+
+```bash
+bash work/tb520fu/tests/infoblk/check.sh build/tb520fu-dev/infoblk-lab
+python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
+```
+
+- init.c 只接受新分配并清零的私有区。页中写 IBlk、0x10010 和 +8 的页内指针，字符串位于 +0x5d8，最大长度 2599 字节，另留一个 NUL。独立流为 32 字节 InfoBlk GUID HOB 加 8 字节结束标记。测试不读取原厂保留地址、不发布 HOB、不链接原厂模块。
+- consumer.c 单独接收持有者提供的页地址和容量。验证精确长度、地址对齐、互不重叠、头部、GUID、地址值、字符串长度与终止、未定义区域为零。只比较编码指针，不解引用输入指针。完成全部校验后仅在 +0x70 与 +0x98 写两个 64 位测试标记。标记不代表真实系统表或分配地址，未知字段不作推断。该严格格式仅适用于私有样本。
+- exercise.c 在主机和 ARM64 AAVMF 运行同组测试。检查 1、37、2599 字节输入，拒绝超长、内嵌零、重复初始化、截断、错误指针、未终止和重复回写。逐字节扰动全部 40 字节 HOB，失败前后比较完整缓冲区。前后各一页使用哨兵字节，属于软件检查。simulate.py 另用 B-121 解析器读回主机 C 输出，独立比较两个 4096 字节快照。QEMU 仅挂载只读临时 FAT，串口应出现 LAPIS PRIVATE INFOBLK PASS。
+- 这一步验证数据格式与受限回写。未接入真实 HOB 链，未解决 B-122 的 Kernel、WDog 和锁构造依赖。InfoBlk.efi 仅用于模拟器。原厂离线 FD 仍不可引导。
