@@ -391,7 +391,8 @@ flowchart TD
     F --> G[B-127 主机模拟配置读取和电源通知通过]
     G --> H[B-128 至 B-129 离线选树、映射与裁剪回放通过]
     H --> R[B-130 SEC 清理路径与诊断记录离线回放]
-    R --> K[尚缺二次引导时的 CPU 页表与 DMA 归属证据]
+    R --> S[B-131 清理前采样与共享 CB 模拟通过]
+    S --> K[尚缺二次引导时的 CPU 页表与 DMA 归属证据]
     K --> I[获准后 验证板级只读 LU0 与独立 ESP]
     I --> J[另行授权后 验证安装和双系统启动]
 ```
@@ -571,3 +572,43 @@ python3 -B work/tb520fu/scripts/audit-lapis-log.py /path/to/console.bin
 x86-64 ASan/UBSan 与 ARM64 QEMU user 的 13 组合成记录逐字节一致。14 组合法 CRC 变异、5 组 SEC 对照、43 项 Python 回归及 B-129 全套离线审计通过。记录由原 snapshot 和 retain 生成，介质、回调及 GPT 结果均为合成。
 
 **上机前阻断**　现有 FV 驱动没有提供 MMIO LoadOptions 的调用者。仅重跑旧镜像仍无法取回 SEC 前状态。后续板级工作须在任何清理前核实当前 EL、CPU 映射和读取许可，区分交接原貌、SEC 后、厂商初始化后及读盘前后。未明确访问权限的区域跳过，未明确在途 DMA 与共享关系前不得清理或接管。仅增补 SID 白名单不能解决共享、掩码和其余 CB 的归属问题。本轮未接入固件，未动原厂驱动和设备。
+
+### B-131 · 清理前的 SID 0x60 和共享 CB 只读诊断（2026-12-29）
+
+**仅离线验证。** 独立核心位于 firmware/dualboot/presec.c，不在真实固件构建路径内。没有调用原厂调度器、移植补丁或接管硬件。presec.obj 只供 ABI 检查，virt.elf 只供 QEMU virt。两者均不可用于平板引导。
+
+#### 采样位置及接口
+
+本地 Mu 66421cb 的 SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S 建栈前调用 Lanai 的 PlatformAssemblyInitialize（本版直接 ret），清栈后进入 SecEntry。Sec.c 写入异常向量后进入 SecMain，在串口、内存和 HOB 初始化前调用 PlatformInitialize。将来需要在该调用之前采样。更早放在清栈前可能丢失记录，更晚则可能只看到清理结果。
+
+- pre_capture 使用独立、不重叠的调用方缓冲和相对偏移读取接口，未绑定物理地址。输入含非零轮次、EL1/EL2、已获准范围与 GR0/CB 两级许可。拒绝不支持的几何、扩展流 ID、无效值、拒读和两轮差异。两轮一致仍不能排除中间变化。
+- 记录 CR、ID0/1/2、GFSR、最多 128 个 SMR 和有效项的 S2CR。仅唯一翻译命中、有独立许可且窗口覆盖时读取目标 CB 的 SCTLR。不会读 TTBR、清故障、重配路由或写入寄存器。无 CB 授权时可报告 ROUTE_ONLY。共享计数排除 bypass、fault 和无效项，保留掩码、所有实际同 CB 槽及显示保留列表命中数。只要有同 CB 流就不应假定独占。
+- LPS1 小端 1096 字节，末尾 CRC32。presec_log.h 提供后期转为单独 LPR2 三副本的接口。模拟仅写主机内存。解码器重算摘要，校验预期轮次、长度、内外状态和 CRC，拒绝多组、截断、读取中断和矛盾记录。轮次由调用者提供且必须跨启动更新，CRC 不提供来源证明。现有 ReadyToBoot 日志和旧 B-117 文本不能充当前置快照。
+
+#### 归属和清理对照
+
+tests/ufs_config/iort.c --catalog 枚举本机存档 XBL 110 项、Android 89 项直接引用及 4 项 PCI 映射。XBL 高半字按保守掩码列出候选。下表的 CB3 和槽均为模拟值。LanaiMDP 表示是否匹配清理保留列表，和静态设备名称分开判定。
+
+| 合成路由 | 静态证据 | B-130 原选择逻辑模拟 |
+| --- | --- | --- |
+| 精确 0x60 独用 CB3 | XBL UFS_MEM、Android ufshc@1d84000 | 路由失效，CB3 进入释放路径 |
+| 与精确 0x1c01 共用 | XBL Display、Android smmu_sde_sec_cb | 0x60 消失，CB3 保留 |
+| 与精确 0x1c03 共用 | XBL Display，未命中 Lanai 四项 | 两条路由都失效，CB3 进入释放路径 |
+| 与 0x1c00 掩码 2 共用 | XBL Display、Android smmu_sde_unsec_cb | 0x60 消失，CB3 保留 |
+| 单条 0x60 掩码 0x1c60 | 同时覆盖显示 | 流保留，不能当作 UFS 独用 |
+| 额外同 CB 流 0x200 | 两份表均无匹配 | 解码标 unknown，不猜测软件所有者 |
+
+#### 复现与结果
+
+从工作区根目录运行，使用新输出目录。复用 B-129、B-130 固定输入及工具链。
+
+```bash
+out=build/tb520fu-dev/B131-final
+bash work/tb520fu/tests/presec/check.sh "$out"
+python3 -B work/tb520fu/scripts/read-presec.py "$out/console" "$out/host.txt" --epoch 77
+python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
+```
+
+- x86-64 ASan/UBSan、ARM64 Linux user 回放的记录和 LPR2 导出逐字节相同。合成记录 SHA-256 为 bf09c64854e0c763f50abbe016ee8b0ef8695bb1d33073c447acbf7eb22c5fbe。ARM64 COFF 无未解析符号。QEMU virt 裸机 EL1、EL2 串口均输出 PASS 后停在 WFI，由测试脚本超时结束。
+- 512 KiB 合成窗口在目标页前截止时读取 18 次，目标 CB 零读取。覆盖目标页后共读 20 次，含两次 SCTLR，逐字对比无修改。另测最大 128 槽、127 个同 CB 流、拒读、变化、跨轮、校验损坏与三副本恢复。Python 双系统回归 50 项通过。
+- **实机边界**　真实板级 EL、映射属性、读取权限、CB 与 DMA 在途状态仍未知。XBL 记录的 SMMU 范围 0x80000 与本地 SEC 表 0x200000 不同，不能用较大静态范围替代授权。真实接入仍暂停。不得以旧 FD、合成输入或保留列表作为接管依据。下一阶段需要受控板级采样入口、跨初始化留存和不执行原清理的诊断返回路径，现有 B-121 仍禁止引导。

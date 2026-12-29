@@ -32,6 +32,16 @@ static int exact(const void *f, int node, const char *key, const char *value)
     return p && (size_t)n == strlen(value) + 1 && !memcmp(p, value, n);
 }
 
+static int listing;
+
+static void emit(const void *f, int node, const char *source, unsigned id, unsigned mask)
+{
+    if (!listing) return;
+    char path[512];
+    assert(!fdt_get_path(f, node, path, sizeof(path)));
+    printf("%s %x %x %s\n", source, id, mask, path);
+}
+
 static int iort(const void *f, size_t size)
 {
     if (size < sizeof(struct fdt_header) || fdt_check_full(f, size) ||
@@ -71,6 +81,7 @@ static int iort(const void *f, size_t size)
                 out == UINT32_MAX) return 0;
             if (target != apps) continue;
             ++routes;
+            emit(f, client, "XBL", out & 65535, out >> 16);
             // Also reject another entry that could alias SID under a high-half mask.
             if (((out ^ SID) & 0xffff & ~(out >> 16)) == 0) {
                 if (client != ufs || out != SID || ++matches != 1 ||
@@ -108,6 +119,7 @@ static int android(const void *f, size_t length)
             if (provider == apps) {
                 ++direct;
                 uint32_t sid = fdt32_ld(p+i), mask = fdt32_ld(p+i+1);
+                emit(f, node, "Android", sid, mask);
                 if (!((sid ^ SID) & ~mask) &&
                     (node != host || mask || ++matches != 1)) return 0;
             }
@@ -120,6 +132,8 @@ static int android(const void *f, size_t length)
             if (fdt_node_offset_by_phandle(f, fdt32_ld(p+i+1)) != apps ||
                 !count || count - 1 > UINT32_MAX - start ||
                 (SID >= start && SID - start < count)) return 0;
+            if (listing && count != 1) return 0;
+            emit(f, node, "PCI", start, 0);
             ++ranges;
         }
     }
@@ -163,6 +177,14 @@ static void change(void *data, const char *path, const char *key, unsigned index
 
 int main(int argc, char **argv)
 {
+    listing = argc == 4 && !strcmp(argv[1], "--catalog");
+    if (listing) {
+        struct sample x = read_sample(argv[2]), d = read_sample(argv[3]);
+        assert(iort(x.data, x.size) && android(d.data, d.size));
+        free(x.data);
+        free(d.data);
+        return fflush(stdout)!=0;
+    }
     assert(argc == 4);
     struct sample a = read_sample(argv[1]), b = read_sample(argv[2]), l = read_sample(argv[3]);
     assert(!select_tree(&a, 1));
