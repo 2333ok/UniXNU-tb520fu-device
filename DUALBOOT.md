@@ -245,3 +245,31 @@ bash "$D/check_diag_boot.sh" "$B/dual" "$T" build/B112
 - 本轮压缩 FD 使用 553584 / 3145728 字节，解压 FV 占 2859008 / 4194304 字节。FVMAIN 的 99% 是自动取整后的卷内占用。保持原 FD、栈、SEC/Sched 堆、SMEM 和 FV 预留位置。保留 console+pmsg 共 4 MiB，DXE 堆在 0xd3000000 截止，不照搬参考的 0xd3a00000 末端。静态区间通过不代表实际解压临时空间和运行时分配已验证。
 - AAVMF 仅运行测试版诊断驱动和模拟 UFS，分别验证可读 LU0 和缺失候选路径。主机另行解析离线固件并按派发表回放。下阶段先检查 PcdBuildXblHobs=FALSE 与 EnvDxeEnhanced 对交接数据的要求、SID 0x60 归属和原厂初始化副作用。禁止把该离线配置作为可启动版本。
 - 对照默认 DEBUG FD，发现两个实质文件 GUID 冲突。DiskIoDxe（6b38f7b4-ad98-40e9-9093-aca2b5a253c4）和 PartitionDxe（1fa1f39e-feff-4aae-bd7b-38a070a3b609）与原厂同 GUID、不同 PE。两配置各自只保留一份，并按字节校验离线版使用的原厂 PE。默认配置的 52 个 FFS GUID 与 B-118 一致，28 个原厂 PE 无一出现在默认卷。不同输出目录的 DEBUG 二进制不保证逐字节复现。
+
+### B-120 · 原厂链执行前的兼容性审计（2026-12-29）
+
+本次只检查 B-119 产物、原厂备份和参考源码，未运行厂商代码。下列地址只适用于 B-118 校验过的版本。B-119 仍限离线，不能直接引导。
+
+#### 启动交接
+
+- [SteamOS 固定的 PlatformPei.c](https://github.com/Project-Silicium/Mu-Silicium/blob/8d73b66ab554f9ab6134b58839bb1e46ebd47688/Silicon/Qualcomm/QcomPkg/Library/PlatformPeiLib/PlatformPei.c) 在 PlatformPeim 中无条件调用 GetXblHobAddresses 和 BuildXblHobs。现有 dev 依赖 66421cb 的 XblProtocols.c 和 EFIKernelInterface.h 与该版本 Git blob 相同，但 PlatformPei.c 增加开关。B-119 的 PlatformPeiLib/DEBUG/AutoGen.h 确认 PcdBuildXblHobs=0，只构造常规 FV HOB，跳过此处六类 XBL 交接。
+- EnvDxeEnhanced 的 0x1204 → 0x15d4 → 0x2810 调用 0x622c。它以 0xf118 的 InfoBlk GUID 查找 HOB，读取 +0x18 的 64 位指针，空值在 0x2828 跳至 0x28ac，断言后停在 0x28c4。0x6d78、0x2c18、0xa354 另查 Scheduler、DTB Extension 和 Shim。存在空值分支，不能把每个 GUID 都定为硬依赖。Prodmode、FvList 未见直接 GUID 常量。Info_Blk 0xa7601000 预留页本身不能替代有效的 HOB 和内容。
+- 用 uefi_b.img 的 PT_LOAD（文件偏移 0x1000，基址 0xa7000000）在首个 1 MiB 按 XblProtocols.c 的指令特征和 GUID 核对。相对偏移 0x15420 对应 DTB Extension 0xa703f0e8，0x2ba24 对应 Scheduler 0xa703fd38。调度表版本 0x1000b，当前头文件定义至 0x10006，Lock 字段 +0x58 指向 0xa703fd10，InitLock 指向 0xa702baac。静态地址和字段相符，不能证明热启动时表、堆和函数仍有效。BootShim 附带嵌入盘时还会在 0xa70ff000 写 24 字节邮箱。
+- 不盲开 PCD。启用后 CreateFvList 会调用遗留调度器的 InitLock。下一步应先在主机验证有界解析、缺失或重复候选、错误版本及越界指针，避免直接调用遗留函数。默认源码版保持关闭。
+
+#### SID 和 DMA
+
+- 按 live.dtb 各控制器的 #iommu-cells 解析 iommus。apps-smmu@15000000 的 phandle 为 0x51，89 个引用按掩码匹配 0x60，仅 ufshc@1d84000 的 (0x60,0) 命中，4 个 iommu-map 区间均不覆盖。入口落在 anoc_1_qtb@16f1000 的 [0,0x400)，qcom,handoff-smrs 的 (0x1c00,2) 不覆盖。Android fastmap 配置与 UEFI 当时的路由是两项不同证据。还没有当前启动的 SMR、S2CR、CB 及共享者快照，不能认定空闲、旁路或已归某固件独占。
+- HALIOMMU 在 0x151c 安装协议 54b6d3b4-5d33-4f91-8600-6c41d5deb19a，UFSDxe 在 0x19198 查找该 GUID。0x3e04/0x3e14 经 0xae1c 调用 0x190f0，包含域创建、配置及 0x19230 绑定 UFS_MEM 的路径，早于 0x3e38 的 WLUN 打开。两份 ConfigurationMapLib 都列出 EnableUfsIOC 和 UfsSmmuConfigForOtherBootDev 为 1，运行时取值和实际分支未知。仅限制上层 ReadBlocks 无法保证初始化不改变 DMA 路由。
+- **更正 B-119 的覆盖范围**。stock_fv.py 的 regions() 直接解析 C 文本，会计入条件编译块。用 llvm-dis-18 检查 B-119 MemoryMapLib.obj 并交叉检查 Sec.efi，SMMU 存在，UFS_HCI 和 UFS_GCC 均未编入。静态区间与容量结果仍成立。需另核对 DAL/HWIO 动态映射，不能由此推断实际访问权限或直接打开接管宏。
+
+#### 四项补丁的取舍
+
+按 [SteamOS 调试记录](https://github.com/wnduddld0513/SteamOS-ARM-Port-TB520FU/blob/872db5c/docs/tb520fu-uefi-debug.md) 与[当前适配说明](https://github.com/wnduddld0513/SteamOS-ARM-Port-TB520FU/blob/872db5c/external-and-mods/tb520fu/uefi/README.md)，逐项将 stock-inventory.json 的 RVA 按 PE 节表转换，四个文件共五处原始字节全匹配，未应用任何补丁。
+
+| 模块与 RVA | 证据与建议 |
+|---|---|
+| PmicDxe 0x11d14 | v2 异常栈指向冷初始化访问。运行原厂链前优先隔离冷初始化并保留协议，另查其他入口。避免把返回成功当作硬件初始化完成。 |
+| SPMI 0x3668、0x6f00 | v17 整体停用破坏 PmicDxe 注册依赖，v21 写通道仍外部中止。需保留协议并限制访问。v22 含驱动保护和配套异常处理，参考仅主机验证。不能单搬两个 PE 位置，亦不能断定缩减链必经同一写路径。 |
+| ClockDxe 0x7d3c | v6 显示丢失，v8 跳过重复 CESTA 后达到 UFS。保留时钟服务，列为显示交接候选，尚无单变量证据证明是 UFS 必需条件。 |
+| UFSDxe 0xa468 | v8 设备 WLUN 0xd0 返回 02/04/02，v10 已越过此处并到达 FAT。若遇同一状态，优先评估条件式 START STOP UNIT active。参考替换会主动改变电源状态，当前只读阶段不采用。 |
