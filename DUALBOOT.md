@@ -840,3 +840,22 @@ python3 -B "$D/scripts/read-presec.py" after.bin "$B/B132-verified/check/host.tx
   - **`boot-dualboot-unsealed.img`**（`40,902,656` B，SHA-256 `6436ee44de2cf330fa8043568a56163533837109bf47bd91800f9454ed681a21`，用于无损 `fastboot boot`）与 **`boot-dualboot-sealed.img`**（`100,663,296` B = 96 MiB 精确 AVB SHA-256 封包，SHA-256 `e0977505a8a6a669cad6a099733f1d355016ce9e30306c6b073010ea8d5c23cd`，幂等重挂钩一致且 `--unhook-kernel` 逐字节还原 PixelOS 内核 `883936b7…`）。54 项 Python 单测全通过。
 - **实机无损验证**：`boot-dualboot-unsealed.img` 在 `HA2437CC`（`lapis`、B 槽）无损 `fastboot boot` 通过，**14.3 秒直通返回 PixelOS B**（`boot_id` 变为 `7c966d20-416e-4c98-8576-873537eca0cb`，`uptime=12.86s`，Windows 临时副本已清理）。
 - **待用户授权边界**：全部无需写盘的双系统软件栈（GPT 规划器 + `LapisUfsDxe` 64 KiB 多块只读驱动 + Stage 0 路由器 + 正式 RELEASE 96 MiB AVB 封包 `boot-dualboot-sealed.img`）均已开发并实机无损验证就绪。下一步涉及**破坏性实机操作**（调整 LUN 0 `userdata` 创建 `macos_esp`/`macos`/`macos_data`、写入载荷并刷入 `boot_b`），须待用户明确确认分区配比并授权后再执行。
+
+### B-147 · 实机双系统正式分区安装与双系统全链路实测通过（2026-12-29）
+
+在用户明确授权（“正式执行实机双系统分区与安装”）后，在 `HA2437CC`（`lapis`、`current-slot: b`、`unlocked: yes`、`snapshot-update-status: none`）完成全量备份、真实 19 分区 LUN 0 GPT 写入、macOS 27.3 与 PixelOS Android 双系统正式安装与双路径实机验收，并针对实机硬件特性合入两项兼容修补。
+
+- **实机兼容性修补**：
+  1. `firmware/dualboot/lapis_esp.h`：实机 `HA2437CC` 原厂 PMBR 分区项 `SizeInLBA`（偏移 458）为高通/UEFI 规范允许的 `0xFFFFFFFF`（而非 `LAST`）；同步放行 `LAST` 与 `0xFFFFFFFF`（与 `LapisUfsDxe.c` 保持一致）。
+  2. `firmware/dualboot/stage0_meta.h` 与 `tests/test_stage0_host.c`：实机确认联想 ABL 在早期黑屏阶段会截获持续按住的音量+（进 `fastboot`）和音量-（进 `recovery`）；Stage 0 扩展为在解锁警告 / Lenovo Logo 出现后单按 **音量+** 或 **音量-** 均可进入 UEFI 双系统菜单（双键同按或无按键保持默认直进 Android），主机 ASan/UBSan 单测与 54 项 Python 单测全通过。
+- **原厂分区表与启动分区完整备份（`build/B147-backup/`）**：
+  - `sda_primary_lba0_5.bin`（`24,576` B，SHA-256 `6753c6667842b89b94535bcdd76ca17d0b0a73f8ac03f3b4c36ae32a678cba01`）
+  - `sda_backup_lba60884987_60884991.bin`（`20,480` B，SHA-256 `5b5f0cd6afc6309e7e30fcb7605f8a20815d98f65572468728252cf9487359d4`）
+  - `boot_b_live.img`（`100,663,296` B，SHA-256 `5314cf0d4c6f20296763c5a2b84bc429bfce659f40c637736c83a38ebc78d554`，与 `build/PixelOS-1128/boot.img` 逐字节一致）
+- **真实 19 分区 GPT 与载荷刷入（`build/B147-install/` & `build/B147-boot/`）**：
+  - 方案 A（48 GiB Android / 1 GiB ESP / 24 GiB macOS / 136.469 GiB macOS Data [128 GiB APFS 种子]）：100% 逐字节保留实机原厂 PMBR、真实 `disk_guid`（`c44de25d-c71f-cafa-a629-118a707f9da0`）、前 15 个原厂分区项（`proinfo..pstoredump`）及 `userdata` 原类型/唯一 GUID 与标志位。主/备 GPT（`753c0e6b…` / `4b7192e0…`）通过 `gpt.py`、生产 `ShengUfs` C++ 解析器（`check_dualboot_layout.sh`）与 `lapis_esp.h` 校验，写入 `/dev/block/sda` 并回读逐字节核对 SHA-256 100% 一致。
+  - `fastboot` 实查四项新分区尺寸准确：`userdata=0xC00000000`（48 GiB）、`macos_esp=0x40000000`（1 GiB，LBA `18556928..18819071`）、`macos=0x600000000`（24 GiB，LBA `18819072..25110527`）、`macos_data=0x221DFFB000`（136.469 GiB，LBA `25110528..60884986`，`overlay_lba=27067386`，`bitmap_blocks=1024`）。
+  - 擦除 `metadata` 与缩容后 `userdata`，依次刷入 `macos_esp`（`189,458` KiB sparse FAT32，含 `TB520FU Dualboot` `unixnu.toml` + B-109 `main` `kernel.macho*` + `scratch-data.img` + `tb520fu-root-partition=macos tb520fu-data-partition=macos_data`）、`macos_data`（4 KiB sparse `SHNGDATA` 头 + 空白位图）、`macos`（`16.39` GiB `22/22` sparse `SHNGROOT` v2 `35b1c581…`），以及正式 **RELEASE** 双系统 `boot_b`（`build/B147-boot/boot-dualboot-sealed.img`，`100,663,296` B = 96 MiB AVB SHA-256 封包，SHA-256 `c85d8a929c78553fb8576d2a1799d328e30200465ce16ddaa23466838d350a24`，`stage0.bin` `12,272` B `1deefe19…`，`RELEASE_CLANGPDB` FD `b38f706c…`）。Windows 临时副本全部清理。
+- **双系统真机验收通过**：
+  - **macOS 27.3 路径**：解锁警告 / Lenovo Logo 出现后按住 **音量+** 或 **音量-** → Stage 0 跳转 `BootShim` + 正式 RELEASE `LapisUfsDxe` 挂载真实 UFS 4.0 `macos_esp` → 显示 `2944×1840` `TB520FU DUALBOOT` 图形菜单（存档于 `build/B147-install/menu_screen.jpg`）→ 选 `2 macOS 27.3` 后经 64 KiB 多块只读加载、`ExitBootServices` 干净停机与 XNU `ShengUfs` 双分区（`macos`/`macos_data`）交接，**直接进入 macOS 27.3 登录界面**（正式 RELEASE 版无 `DEBUG` 屏显白字）。
+  - **PixelOS Android 路径**：不按任何键正常启动，Stage 0 零延迟直通原 PixelOS 内核，**正常进入 PixelOS Android 系统**（新 48 GiB `userdata`）。用户确认两个系统均已进入且满意当前按键与引导体验。本地提交，未推送。

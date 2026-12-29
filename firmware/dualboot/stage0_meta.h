@@ -88,8 +88,10 @@ static inline int lapis_stage0_decide(const struct lapis_stage0_in *in)
 		return LAPIS_STAGE0_DEST_ANDROID;
 	if ((in->flags & LAPIS_STAGE0_FLAG_FORCE_UEFI) != 0u)
 		return LAPIS_STAGE0_DEST_UEFI;
-	/* Enter UniXNU/UEFI only when Volume Up is held without Volume Down. */
-	if ((in->keys & LAPIS_KEY_VOL_MASK) == LAPIS_KEY_VOL_UP)
+	/* Enter UniXNU/UEFI when a single volume key (Vol+ or Vol-) is held once
+	 * ABL passes its early fastboot/recovery checks; both together stays on Android. */
+	unsigned vol = in->keys & LAPIS_KEY_VOL_MASK;
+	if (vol == LAPIS_KEY_VOL_UP || vol == LAPIS_KEY_VOL_DOWN)
 		return LAPIS_STAGE0_DEST_UEFI;
 	return LAPIS_STAGE0_DEST_ANDROID;
 }

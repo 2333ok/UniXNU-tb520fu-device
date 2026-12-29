@@ -25,9 +25,10 @@ int main(void) {
     in.keys = LAPIS_KEY_VOL_UP | LAPIS_KEY_POWER;
     assert(lapis_stage0_decide(&in) == LAPIS_STAGE0_DEST_UEFI);
 
-    // Volume Down only or both Volume keys -> Android.
+    // Volume Down only -> UEFI (either single volume key after ABL splash enters UEFI).
     in.keys = LAPIS_KEY_VOL_DOWN;
-    assert(lapis_stage0_decide(&in) == LAPIS_STAGE0_DEST_ANDROID);
+    assert(lapis_stage0_decide(&in) == LAPIS_STAGE0_DEST_UEFI);
+    // Both Volume keys together -> Android.
     in.keys = LAPIS_KEY_VOL_UP | LAPIS_KEY_VOL_DOWN;
     assert(lapis_stage0_decide(&in) == LAPIS_STAGE0_DEST_ANDROID);
 

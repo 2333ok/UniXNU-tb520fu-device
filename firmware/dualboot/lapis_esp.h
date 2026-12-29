@@ -51,7 +51,8 @@ static inline int discover(LapisEsp *d, ReadSector read) {
     };
     uint8_t *p = d->buf, disk[16];
     d->first = d->count = 0;
-    if (!read(0,p) || p[450] != 0xee || le(p+454) != 1 || le(p+458) != LAST ||
+    if (!read(0,p) || p[450] != 0xee || le(p+454) != 1 ||
+        (le(p+458) != LAST && le(p+458) != 0xffffffffu) ||
         !same(p+462,zero,48) || p[510] != 85 || p[511] != 170) return 0;
     for (unsigned i = 0; i < 4; i++) {
         uint8_t *e = d->entries + i*BLOCK;
