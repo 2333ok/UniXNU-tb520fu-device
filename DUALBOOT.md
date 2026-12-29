@@ -394,7 +394,7 @@ flowchart TD
     R --> S[B-131 清理前采样与共享 CB 模拟通过]
     S --> T[B-132 EL1 和 EL2 独立诊断导出验证]
     T --> U[B-134 已实测 SID 0x60 路由到 CB0]
-    U --> V[B-135 CB0 与完整槽表诊断待实测]
+    U --> V[B-136 CB0 翻译关闭 六槽已核对]
     V --> K[尚缺二次引导时的 CPU 页表与 DMA 归属证据]
     K --> I[获准后 验证板级只读 LU0 与独立 ESP]
     I --> J[另行授权后 验证安装和双系统启动]
@@ -663,7 +663,7 @@ python3 -B -m unittest discover -s "$t" -p 'test_dualboot*.py'
 
 **留存缺口**　屏显 Console record skipped。返回后 console-ramoops-0 为 2097140 字节，等于 2 MiB 减 12 字节头部。未找到 LPR2 标记或可恢复组。与满环保护一致，未记录当时的 sig、start、size，无法唯一判定拒绝分支。屏显仅支持上述摘要，无法重建其余五个槽。后续优先补充屏显全部有效槽和留存拒绝原因，保持满环不覆盖。
 
-### B-135 · CB0 启用位、全部有效槽和 console 拒绝原因（2026-12-29，待上机）
+### B-135 · CB0 启用位、全部有效槽和 console 拒绝原因（2026-12-29，实测见 B-136）
 
 独立镜像 `build/B135-verified/B135-presec.img`，1777664 字节，SHA-256 `bad100b64544c0a7ef33bf5c3588bf890cade6246d4ceffb595628a638d5a734`，Build c0ffa428。保留 B-133。仅临时引导，仍跳过原 SEC 清理，不接管或读写 UFS。
 
@@ -672,3 +672,18 @@ python3 -B -m unittest discover -s "$t" -p 'test_dualboot*.py'
 - 完整采样显示全部有效槽（十六进制槽号、SMR、S2CR），超过 16 项时每行四项。显示 console 原始 sig/start/size、剩余及所需字节。FULL、RING、SPACE、BAD_SIG、BOUNDS、FRAME 等分别拒绝，仍不覆盖旧日志。屏显约 8 秒，拍摄整屏后等返回 Android。离线解码在 B-133 命令基础上使用 --epoch 0xc0ffa428 --all-slots。目录中的静态客户名称仅作候选。
 
 复现使用 B-133 命令，将构建目录改为 B135-a、模拟目录 B135-final、打包目录 build/B135-verified。每次重新构建标记不同。FD SHA-256 为 be463b12b03fda7e4baee8c97772d5392a46cb04bcc34a5a44f7b0b74dc89506。主机 ASan/UBSan 故障注入覆盖拒读、控制位翻转、路由变化与掩码。QEMU EL1/2 验证 M=0/1、共享拒读、全一值、异常恢复与 EL2 跳过。AAVMF 检查 128 槽文本、满环不写、双槽输出、HOB CRC 和正常追加。Python 回归 50 项通过。镜像解包核验 SEC、同步向量、FD、DTB 和重启菜单通过，未在真机验证。
+
+### B-136 · 实机确认 CB0 翻译关闭和六条有效路由（2026-12-29）
+
+B-135 c0ffa428 临时引导，两次 fastboot 响应均 OKAY。EL1，CPU SCTLR 30d01988，474 次读取，failed offset ffffffff，CR 00290406，GFSR 0，ID0/1/2 为 4c017e6b、60000047、00005111。CB0 SCTLR 两次均为 0a9f00e0，M=0。两组 GR0 双轮快照校验一致。精确 SID 0x60 唯一命中 CB0，无共享槽，翻译在原 SEC 清理之前已关闭。原清理可以移除路由，保留路由本身不能恢复翻译。未证明控制器空闲、DMA 无主或可以接管。未读盘或写寄存器。
+
+| 槽 | SMR | S2CR / CB | 静态候选 |
+|---|---|---|---|
+| 00 | 80000060 | 0 | UFS_MEM / ufshc |
+| 01 | 80000540 | 1 | SDC2 / sdhci |
+| 02 | 80000080 | 2 | SDC4，仅 XBL |
+| 03 | 80021c00 | 3 | Display / sde_unsec，mask 2 |
+| 04 | 80000040 | 4 | USB0 / dwc3 |
+| 05 | 80000480 | 5 | CRYPTO / qcedev |
+
+屏显 READY，sig 43474244，start=size=0x54390，剩余 0x1abc64，追加 0x30c0。返回后 console 长度 357456，记录起点及长度吻合。原始三份均未单独通过 CRC。相对恢复帧，排除副本标签后分别有 6、5、9 个字节不同。逐位多数恢复后 LPR2 与 LPS1 双重 CRC 均通过，原始照片与解码六槽一致。不能据此推断位差产生原因。PixelOS 1795845872 B 槽正常返回，boot_id 改变，ADB 和 root 正常，未独立确认菜单有无按键。无刷写、无独占。
