@@ -712,3 +712,14 @@ python3 -B "$D/scripts/read-presec.py" after.bin "$B/B132-verified/check/host.tx
 ~~~
 
 51 项 Python 测试通过。主机 ASan/UBSan、EL1/EL2 同步异常恢复、AAVMF HOB/CRC 和满 128 槽通过。模拟 PENDING → STOPPED，Delta 0x1000。初版超行，已弃用，最终版超过十槽时每行六槽。FD 编译与回拆校验通过，FVMAIN 余 3440 字节。最终 build/B137-final/B137-presec.img 共 1777664 字节，SHA-256 460867fdbb209ed50901521654feef499bae0743b45a758a07caafde040d2093，FD b97ca81af80100a3392ed311bf81172964fb717e41a93d1c16ce65396bc4b0db。仅批准临时引导测试，未上机。
+
+### B-138　B-137 两轮临时引导实测（2026-12-29）
+
+同一镜像 3f164768，两次均返回 PixelOS 1795845872 B 槽，boot_id 各异，ADB 和 root 正常。两轮均为 EL1，GFSR=0，六个有效槽一致，SID 0x60 只指向 CB0，无共享。未写分区，未接管。
+
+| 轮次 | GR0 CR | CB0 | HCI A/B | console 偏移 / 总长 |
+|---|---|---|---|---|
+| 1 | 002d0406 | 未读 | SKIP / SKIP | 350920 / 363400 |
+| 2 | 00290406 | 0a9f00e0，M=0 | CLOCK / CLOCK | 187368 / 199848 |
+
+第一轮 CR 与白名单差 bit18，严格匹配提前返回，不能据此认定 CB0 改变。第二轮照片与日志吻合，SMMU 474 读，failed offset ffffffff。两次 GDSC=f822f800、AXI=00000001、AHB=80000003，AHB bit31 触发保守停止。AGGR、ICE 和 HCI 的全一值是未读标记。Delta=0 只说明采到的字段一致，无法判断 HCE、在途请求或 DMA 归属。两轮原始副本均为 0/3 独立 CRC 有效，逐位多数恢复后 LPR2、LPS1、HCI1 CRC 均通过。下一步先核对 CR bit18 与 AHB 硬件门控语义，不放宽保护、不强制开钟。
