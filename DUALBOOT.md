@@ -359,3 +359,22 @@ python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
 1. 可先保留固定内存图与 432 MiB DXE 堆，独立实验排除 RamManagerDxe。B-121 的 RamManagerDxe/DEBUG/AutoGen.c 有 GetRamPartitions 构造依赖。若保留此驱动，需按 RamManagerLib/RamManager.c 提供 5172ffb5-4253-7d51-c641-a701f973103c，先空缓冲查询返回 EFI_BUFFER_TOO_SMALL，再返回 Base、AvailableLength 等真实分区数据。Env 在 24d4–2520 条件发布。不能虚构可用内存或覆盖保留区。
 2. 可用源码做只读配置样本。ShimLoader.c 的 0x10002 配置接口不能直接替代 Env 的 f318 表 0x10004。其余 27 个文件未发现配置 GUID dc241e53-498b-3b59-ad17-c8b29e6b36a8 字面量，仍需检查间接调用。Env 在 2bf8–2c60 从 DTB Extension HOB 浅拷贝 0x138 字节并发布 0389b776-625f-11eb-83be-c741a913de34。UFSDxe、PmicDxe、Smp2pDxe、I2C、HALIOMMU、SSRDxe、DALTLMM、SdccDxe 都含此 GUID。先核实方法、指针归属与生命周期，不能照抄旧地址。DALSys 的 SMEM 依赖另由 SmemDxe 提供。
 3. 下一步只做主机 ABI 与行为测试。用虚拟所有者和单调时钟覆盖截表、缺槽、同名冲突、普通锁重入、递归平衡、越权释放、超时、销毁后访问及异常停止。禁止在高 TPL 或中断中等待。若将来考虑真实协议，必须先审完其余中断、定时、线程、事件、信号量、自旋锁和多核调用，确保 Env 前唯一注册、回调退出后再释放、ExitBootServices 后无引用。当前不发布协议、不加载原厂 PE。
+
+### B-125 · Kernel 兼容服务主机模拟器（2026-12-29）
+
+仅运行 Linux 用户态 ELF。tests/kernel_sim 直接引用 B-124 的 Mu EFIKernelInterface.h 和 MdePkg 类型头，不链接 UEFI 库、板级启动代码或原厂模块。无 HOB、协议发布、物理地址访问或真实看门狗操作。
+
+从工作区根目录运行，传入未使用的输出目录。默认使用 PATH 内的 qemu-aarch64。当前工作区单独解包了 Ubuntu qemu-user 和 libcapstone4，可使用下面的环境变量。
+
+```bash
+T=$PWD/build/tb520fu-dev/B125/tools/usr
+LD_LIBRARY_PATH=$T/lib/x86_64-linux-gnu QEMU_AARCH64=$T/bin/qemu-aarch64 \
+  bash work/tb520fu/tests/kernel_sim/check.sh build/tb520fu-dev/B125/recheck
+python3 -B -m unittest discover -s work/tb520fu/tests -p 'test_dualboot*.py'
+```
+
+- sim.c 编译期核对四张表的大小、关键槽偏移和状态宽度，赋值由编译器检查签名。仅接受本例的 0x10005、已知子表地址和回调。其他 Kernel 服务必须为空。valid_model 是本地对象检查，不解析外部内存。
+- 每例重置，最多各 32 个 Mutex 和 Lock 句柄，例内不复用。非零 Mutex ID 重复申请被拒。匿名锁独立，1 至 8 字节同名锁共享对象，不混用递归与普通类型。持有时不允许销毁。actor(0) 模拟非线程上下文。
+- 无真实并发。虚拟时钟采用 64 位 tick，限时参数为 32 位。预设释放恰在截止点时成功，零延迟立即释放，提前释放取消旧事件。无释放计划的无限等待返回 ERR_NOT_READY。以上是模拟策略，不推断原厂时间单位或阻塞语义。
+- exercise.c 用独立异常边界捕获 VOID 操作错误。ForceBite 终止本例，其余五个看门狗调用均报告未建模，不模拟真实复位或喂狗。日志 result 非零表示捕获到预期异常，未捕获或异常类别错误均使测试失败。
+- GCC ASan/UBSan 和静态 ARM64 Linux ELF 在 QEMU user 8.2.2 下各通过 21 次用例执行（含一次异常后重复测试），输出逐行相同。既有 32 项回归通过。未验证真实调度、TPL、硬件或原厂消费者，B-124 的固件限制不变。
