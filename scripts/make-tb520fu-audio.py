@@ -54,6 +54,8 @@ if __name__ == '__main__':
         ('Adsp/adsp_dtb.mbn', join(image, 'adsp_dtb')),
         ('Adsp/aw882xx_acf.bin', (args.vendor / 'firmware/aw882xx_acf.bin').read_bytes()),
     ):
+        if path == 'Adsp/adsp_dtb.mbn' and len(data) != 61240:
+            raise ValueError(f'{path}: unexpected dtb length {len(data)}')
         if hashlib.sha256(data).hexdigest() not in allowed[path] or any(f[0] == path for f in files):
             raise ValueError(f'{path}: unexpected firmware or duplicate entry')
         files.append((path, 0o600, data))

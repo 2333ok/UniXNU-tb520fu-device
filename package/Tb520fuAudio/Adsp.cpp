@@ -641,6 +641,12 @@ bool start() {
     }
     stage(StLoadState);
 
+    // Space hard limits before rails are voted or any SCM call reaches the secure world
+    // (<= is intentional: ColorOS 17 spans exactly 0x4080000).
+    if (qcom_mdt_span(&dtb.mdt) > kDtbSize || qcom_mdt_span(&adsp.mdt) > kAdspSize) {
+        fail(StFirmware, -7); release(dtb); release(adsp); return false;
+    }
+
     // A copy of the command database, held only while the levels are looked up (a static copy would sit in the kernel's __DATA).
     struct CmdDbCopy {uint8_t *bytes = static_cast<uint8_t *>(IOMallocData(kCmdDbSize)); ~CmdDbCopy() {if (bytes) IOFreeData(bytes, kCmdDbSize);}} copy;
     uint8_t *const db = copy.bytes;
@@ -651,11 +657,6 @@ bool start() {
     }
     if ((rc = vote(lcx, lmx))) {fail(StRails, rc); release(dtb); release(adsp); return false;}
     stage(StRails);
-
-    // Space hard limits before any SCM call to the secure world (<= is intentional: ColorOS 17 spans exactly 0x4080000).
-    if (qcom_mdt_span(&adsp.mdt) > kAdspSize || qcom_mdt_span(&dtb.mdt) > kDtbSize) {
-        fail(StFirmware, -7); release(dtb); release(adsp); return false;
-    }
 
     // The DSP's devicetree image first, as its own authenticated image, then the DSP image.
     if ((rc = authenticateHeader(dtb, kPasDtb, kDtbBase)) || (rc = loadSegments(dtb, kDtbBase, kDtbSize)) ||

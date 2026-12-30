@@ -134,6 +134,9 @@ def make_elf32_mdt(span, reloc=True, hash_seg=True, tail=b''):
     if hash_seg:
         phdrs.append(struct.pack('<8I', 0, hash_off, 0, 0, 0x100 + len(tail), 0x100 + len(tail),
                                  0x2000000, 0x1000))
+    else:
+        phdrs.append(struct.pack('<8I', 0, hash_off, 0, 0, 0x100 + len(tail), 0x100 + len(tail),
+                                 0x2000000, 0x1000))
     elf = bytearray(b'\x7fELF\x01\x01\x01' + b'\x00' * 45)
     struct.pack_into('<HHIIIIIHHHHHH', elf, 16, 2, 0xa4, 1, entry_addr, phoff, 0, 0, 52, 32, phnum, 0, 0, 0)
     elf += b''.join(phdrs)
@@ -200,10 +203,13 @@ def test_r1():
 
 def test_r2():
     cpp = ADSP_CPP.read_text(encoding='utf-8')
-    guard = re.search(r'if \(qcom_mdt_span\(&adsp\.mdt\) > kAdspSize \|\| qcom_mdt_span\(&dtb\.mdt\) > kDtbSize\)', cpp)
+    guard = re.search(r'if \(qcom_mdt_span\(&dtb\.mdt\) > kDtbSize \|\| qcom_mdt_span\(&adsp\.mdt\) > kAdspSize\)', cpp)
     assert guard, 'R2: span guard missing'
+    vote_call = cpp.index('vote(lcx, lmx)', cpp.index('bool start()'))
     first_auth = cpp.index('authenticateHeader(dtb, kPasDtb, kDtbBase)')
+    assert guard.start() < vote_call, 'R2: span guard must precede vote() so no rails rollback is needed'
     assert guard.start() < first_auth, 'R2: span guard must precede PAS calls'
+    assert 'fail(StFirmware, -7); release(dtb); release(adsp); return false;' in cpp[guard.start():guard.start() + 200]
     assert 'kAdspSize = 0x4080000' in cpp and 'kDtbSize = 0x80000' in cpp
     assert 'uint64_t qcom_mdt_span(const QcomMdtImage *image)' in MDT_C.read_text(encoding='utf-8')
 
@@ -285,6 +291,7 @@ def test_r3():
     assert ACF_SHA in source and LEGACY_ADSP_SHA in source and COLOROS17_ADSP_SHA in source
     assert LEGACY_DTB_SHA in source and COLOROS17_DTB_SHA in source
     assert LEGACY_ADSP_SHA != COLOROS17_ADSP_SHA
+    assert "len(data) != 61240" in source, 'P2: dtb length must be pinned to 61240'
     import ast
     tree = ast.parse(source, filename=str(MAKE_AUDIO))
     assignments = {}
@@ -304,7 +311,15 @@ def test_r3():
         acf_sha = hashlib.sha256(acf).hexdigest()
         legacy_adsp = make_elf32_mdt(K_ADSP_SIZE, tail=b'\x00' * 256)
         coloros17_adsp = make_elf32_mdt(K_ADSP_SIZE, tail=b'\x11' * 512)
-        dtb_fixture = make_elf32_mdt(K_DTB_SIZE)
+        # Match the real 61240-byte adsp_dtb.mbn layout so join() reconstructs it:
+        # 148-byte headers, 56640-byte PT_LOAD at 0x94, 3896-byte hash at 0xe000.
+        dtb_fixture = make_elf32_mdt(K_DTB_SIZE, tail=b'\x00' * (61240 - 4500))
+        dtb_phdrs = bytearray(dtb_fixture[52:52 + 32 * 3])
+        struct.pack_into('<8I', dtb_phdrs, 0, 0, 0, 0, 0, 148, 0, 0x7000000, 0)
+        struct.pack_into('<8I', dtb_phdrs, 32, 1, 0x94, 0x9de80000, 0x9de80000, 56640, 56640, 0x9000007, 0x1000)
+        struct.pack_into('<8I', dtb_phdrs, 64, 0, 0xe000, 0, 0, 3896, 3896, 0x2000000, 0x1000)
+        dtb_fixture = dtb_fixture[:52] + bytes(dtb_phdrs) + dtb_fixture[52 + 32 * 3:]
+        assert len(dtb_fixture) == 61240
         legacy_sha = hashlib.sha256(legacy_adsp).hexdigest()
         coloros17_sha = hashlib.sha256(coloros17_adsp).hexdigest()
         dtb_sha = hashlib.sha256(dtb_fixture).hexdigest()
@@ -348,7 +363,26 @@ def test_r3():
         tampered[-1] ^= 1
         res = run_make_audio(harness_path, vendor, bytes(tampered), dtb_fixture, acf, output, addon, root)
         assert res.returncode != 0 and 'unexpected firmware' in (res.stderr + res.stdout)
-    print('R3 PASS: legacy exact extractor returns 4 on wrong size; packager dual-hash + reject unknown')
+        # P2: adsp_dtb.mbn must be exactly 61240 bytes, even with a whitelisted hash.
+        # Recreate the 61241-byte DTB as a valid split image and pin its hash in the harness
+        # so the length check is the sole failure.
+        bad_dtb = make_elf32_mdt(K_DTB_SIZE, tail=b'\x00' * (61241 - 4500))
+        bad_phdrs = bytearray(bad_dtb[52:52 + 32 * 3])
+        struct.pack_into('<8I', bad_phdrs, 0, 0, 0, 0, 0, 148, 0, 0x7000000, 0)
+        struct.pack_into('<8I', bad_phdrs, 32, 1, 0x94, 0x9de80000, 0x9de80000, 56640, 56640, 0x9000007, 0x1000)
+        struct.pack_into('<8I', bad_phdrs, 64, 0, 0xe000, 0, 0, 3897, 3897, 0x2000000, 0x1000)
+        bad_dtb = bad_dtb[:52] + bytes(bad_phdrs) + bad_dtb[52 + 32 * 3:]
+        assert len(bad_dtb) == 61241
+        dtb_len_harness = harness.replace(dtb_sha, hashlib.sha256(bad_dtb).hexdigest())
+        dtb_len_path = root / 'make-tb520fu-audio-dtb-len.py'
+        dtb_len_path.write_text(dtb_len_harness, encoding='utf-8')
+        vendor = root / 'vendor-bad-dtb-len'
+        addon = root / 'addon-bad-dtb-len.bin'
+        output = root / 'out-bad-dtb-len.bin'
+        codec['write'](addon, [])
+        res = run_make_audio(dtb_len_path, vendor, legacy_adsp, bad_dtb, acf, output, addon, root)
+        assert res.returncode != 0 and 'unexpected dtb length 61241' in (res.stderr + res.stdout), res.stderr
+    print('R3 PASS: legacy exact extractor returns 4 on wrong size; packager dual-hash, dtb length 61240 + reject unknown')
 
 
 if __name__ == '__main__':
