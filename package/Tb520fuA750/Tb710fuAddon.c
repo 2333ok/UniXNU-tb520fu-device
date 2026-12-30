@@ -185,6 +185,43 @@ int tb710fu_a750_addon_extract(const char *path, uint64_t expected_bytes, uint8_
     return TB710FU_ADDON_OK;
 }
 
+int tb710fu_a750_addon_extract_range(const void *addon, uint64_t addon_bytes, const char *path,
+                                     uint64_t min_bytes, uint64_t max_bytes,
+                                     uint8_t **out_data, uint64_t *out_bytes)
+{
+    if (!min_bytes || min_bytes > max_bytes || max_bytes > TB710FU_ADDON_MAX_BYTES ||
+        !out_data || !out_bytes) {
+        return TB710FU_ADDON_BAD_SIZE;
+    }
+    *out_data = NULL;
+    *out_bytes = 0;
+    if (!addon || !path || addon_bytes < TB710FU_ADDON_HEADER ||
+        addon_bytes > TB710FU_ADDON_MAX_BYTES) {
+        return TB710FU_ADDON_NO_ADDON;
+    }
+    Tb710fuAddonEntry entry;
+    memset(&entry, 0, sizeof(entry));
+    const int found = tb710fu_addon_find((const uint8_t *)addon, addon_bytes, path, &entry);
+    if (found != TB710FU_ADDON_OK) {
+        return found;
+    }
+    if (entry.size < min_bytes || entry.size > max_bytes) {
+        return TB710FU_ADDON_BAD_SIZE;
+    }
+    uint8_t *buf = (uint8_t *)kalloc_data((size_t)entry.size, Z_WAITOK);
+    if (!buf) {
+        return TB710FU_ADDON_NO_MEM;
+    }
+    const int inf = inflate_stream(buf, entry.size, entry.packed, entry.packed_bytes);
+    if (inf != TB710FU_ADDON_OK) {
+        kfree_data(buf, (size_t)entry.size);
+        return inf;
+    }
+    *out_data = buf;
+    *out_bytes = entry.size;
+    return TB710FU_ADDON_OK;
+}
+
 void tb710fu_a750_addon_free(uint8_t *data, uint64_t bytes)
 {
     if (data && bytes) {

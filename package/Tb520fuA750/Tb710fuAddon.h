@@ -48,6 +48,14 @@ int tb710fu_addon_find(const uint8_t *addon, uint64_t bytes, const char *path, T
  * kalloc_data-allocated buffer of exact size expected_bytes. Caller retains
  * or frees via tb710fu_a750_addon_free(*out_data, expected_bytes). */
 int tb710fu_a750_addon_extract(const char *path, uint64_t expected_bytes, uint8_t **out_data);
+
+/* Extract one entry from an explicit addon image whose uncompressed size lies in
+ * [min_bytes, max_bytes], into a kalloc_data-allocated buffer of entry.size.
+ * On success *out_bytes is the exact inflated size; caller retains or frees via
+ * tb710fu_a750_addon_free(*out_data, *out_bytes). */
+int tb710fu_a750_addon_extract_range(const void *addon, uint64_t addon_bytes, const char *path,
+                                     uint64_t min_bytes, uint64_t max_bytes,
+                                     uint8_t **out_data, uint64_t *out_bytes);
 void tb710fu_a750_addon_free(uint8_t *data, uint64_t bytes);
 
 #ifdef __cplusplus

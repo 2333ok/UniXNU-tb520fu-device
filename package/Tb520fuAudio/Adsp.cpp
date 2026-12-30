@@ -31,6 +31,7 @@ extern "C" {
 }
 
 extern "C" uint32_t tb710fu_rpmh_irq_update(uintptr_t, uint32_t, uint32_t);
+extern "C" int native_ram_block_gpu_addon(const uint8_t **data, uint64_t *bytes);
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 extern "C" int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
 // [0] stage (see Stage; negative: the step that failed), [1] last error, [2] IPCC interrupts, [3] the DSP's slave-kernel bits (-1 no
@@ -350,13 +351,30 @@ void release(Image &image) {
     image.file = nullptr;
     image.meta = nullptr;
 }
-int openAddonImage(Image &image, const char *name, uint64_t size) {
+// Firmware whitelist: one exact DTB size, and two known ADSP variants (ZUI base and ColorOS 17).
+constexpr uint64_t kAdspSizeLegacy = 30689576, kAdspSizeColorOs17 = 30992680, kDtbSizeExpected = 61240;
+
+// Extract from the given NGPUADD2 container with an exact size window, then parse using the
+// actual inflated size for every subsequent read, parse and free (never the range bound).
+int openAddonImage(const void *addon, uint64_t addon_bytes, Image &image, const char *name,
+                   uint64_t min_bytes, uint64_t max_bytes) {
     uint8_t *data = nullptr;
-    int rc = tb710fu_a750_addon_extract(name, size, &data);
+    uint64_t bytes = 0;
+    int rc = tb710fu_a750_addon_extract_range(addon, addon_bytes, name, min_bytes, max_bytes, &data, &bytes);
     if (rc) return rc;
     image.file = data;
-    image.size = size;
-    return qcom_mdt_parse(&image.mdt, size, fileRead, &image);
+    image.size = bytes;
+    rc = qcom_mdt_parse(&image.mdt, bytes, fileRead, &image);
+    if (rc) release(image);
+    return rc;
+}
+
+// Only the two explicitly whitelisted ADSP sizes are accepted; any other size is rejected.
+int openAdspImage(const void *addon, uint64_t addon_bytes, Image &image) {
+    int rc = openAddonImage(addon, addon_bytes, image, "Adsp/adsp.mbn", kAdspSizeLegacy, kAdspSizeLegacy);
+    if (rc == TB710FU_ADDON_BAD_SIZE)
+        rc = openAddonImage(addon, addon_bytes, image, "Adsp/adsp.mbn", kAdspSizeColorOs17, kAdspSizeColorOs17);
+    return rc;
 }
 // init_image with the metadata in physically contiguous memory, then the memory setup of a relocatable image.
 int authenticateHeader(Image &image, uint32_t pas, uint64_t base) {
@@ -634,6 +652,11 @@ bool start() {
     if ((rc = vote(lcx, lmx))) {fail(StRails, rc); release(dtb); release(adsp); return false;}
     stage(StRails);
 
+    // Space hard limits before any SCM call to the secure world (<= is intentional: ColorOS 17 spans exactly 0x4080000).
+    if (qcom_mdt_span(&adsp.mdt) > kAdspSize || qcom_mdt_span(&dtb.mdt) > kDtbSize) {
+        fail(StFirmware, -7); release(dtb); release(adsp); return false;
+    }
+
     // The DSP's devicetree image first, as its own authenticated image, then the DSP image.
     if ((rc = authenticateHeader(dtb, kPasDtb, kDtbBase)) || (rc = loadSegments(dtb, kDtbBase, kDtbSize)) ||
         (rc = scmOk(scm(QCOM_SCM_PAS_AUTH_AND_RESET, qcom_scm_args(1, 0, 0, 0), kPasDtb, 0, 0)) ? 0 : -3)) {
@@ -763,11 +786,14 @@ extern "C" void tb710fu_adsp_probe(void) {
     if (!PE_parse_boot_argn("adsp", &mode, sizeof mode) || !mode || native_tb710fu_adsp_stats[0]) return;
     // Extract before kern_exec releases the addon. No Data-volume fallback.
     if (mode >= 2) {
-        int rc = openAddonImage(gDtbImage, "Adsp/adsp_dtb.mbn", 61240);
-        if (!rc) rc = openAddonImage(gAdspImage, "Adsp/adsp.mbn", 30689576);
+        const uint8_t *addon = nullptr;
+        uint64_t addon_bytes = 0;
+        int rc = native_ram_block_gpu_addon(&addon, &addon_bytes) ? 0 : TB710FU_ADDON_NO_ADDON;
+        if (!rc) rc = openAddonImage(addon, addon_bytes, gDtbImage, "Adsp/adsp_dtb.mbn",
+                                     kDtbSizeExpected, kDtbSizeExpected);
+        if (!rc) rc = openAdspImage(addon, addon_bytes, gAdspImage);
         if (rc) {
             release(gDtbImage);
-            release(gAdspImage);
             fail(StFirmware, rc);
             return;
         }
