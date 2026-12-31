@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Offline R1-R3 checks for the ColorOS 17 ADSP dynamic-size fix.
+"""Offline R1-R3 + L2 checks for the ColorOS 17 firmware whitelist fixes.
 
 R1: extract_range / openAddonImage / fileRead / qcom_mdt_parse / release all use
     the actual inflated entry.size, never the range bound.
-R2: qcom_mdt_span > limit is rejected before PAS_INIT_IMAGE / PAS_MEM_SETUP,
+R2: qcom_mdt_span > limit is rejected before vote() and PAS_INIT_IMAGE / PAS_MEM_SETUP,
     while span == 0x4080000 is accepted.
 R3: the legacy exact-size extractor still rejects wrong sizes with BAD_SIZE(4),
-    and make-tb520fu-audio.py accepts both known ADSP hashes and rejects unknown.
+    and make-tb520fu-audio.py accepts both known ADSP hashes, pins DTB length 61240
+    and rejects unknown.
+L2: build-tb520fu-iris.py and the Iris33 kernel validator accept the two known
+    vpu33_4v.mbn SHA-256 hashes at 2339528 bytes and reject unknown hashes.
 """
 import hashlib
 import re
@@ -24,6 +27,9 @@ ADDON_C = ROOT / 'package/Tb520fuA750/Tb710fuAddon.c'
 ADSP_CPP = ROOT / 'package/Tb520fuAudio/Adsp.cpp'
 MDT_C = ROOT / 'package/Tb520fuAudio/QcomMdt.c'
 MAKE_AUDIO = ROOT / 'scripts/make-tb520fu-audio.py'
+BUILD_IRIS = ROOT / 'scripts/build-tb520fu-iris.py'
+IRIS_INPUTS_H = ROOT / 'package/Tb520fuIris/Tb520fuIrisInputs.h'
+IRIS_FW_C = ROOT / 'package/Tb520fuIris/Tb520fuIrisFirmware.c'
 ADDON_ADD_DIR = ROOT.parent / 'framework/scripts/addon-add-dir.py'
 ACF_SHA = '12ead9e2a6d18c5b923269c8496e169c7d304ab7ff3543485f062b999adff4c1'
 LEGACY_DTB_SHA_ALT = 'c957d776a4ed9b8b4a433a3d295bb2a80b2bfbb7d6cbc25927e257a81baaeca9'
@@ -38,6 +44,9 @@ K_DTB_SIZE = 0x80000
 LEGACY_ADSP_SHA = 'c3acca22a90c9f2c39ff42e11c1b22309dcf9196baaf57d961718ad7e514c515'
 COLOROS17_ADSP_SHA = '6f182d92897e620bfbfaf1a227317d6cd082f7a29559f64079619c72f370393f'
 LEGACY_DTB_SHA = '642144fffd196010a5195c7f6e690f7cc248e167293a9d25bb8011a3cd1493af'
+IRIS_FW_SIZE = 2339528
+IRIS_LEGACY_SHA = 'e8903737271d2f93fc45c7104608194c65b5ac016e98b74d78a893da1dad69bc'
+IRIS_COLOROS17_SHA = 'c012ba63389e7340fa3947da458e6052b9f7708c35344c8e4a6c3faaee2f3ee3'
 
 
 def pad8(n):
@@ -385,8 +394,92 @@ def test_r3():
     print('R3 PASS: legacy exact extractor returns 4 on wrong size; packager dual-hash, dtb length 61240 + reject unknown')
 
 
+def test_l2_iris_hash_whitelist():
+    source = BUILD_IRIS.read_text(encoding='utf-8')
+    assert 'EXPECTED_FW_SIZE = 2339528' in source
+    assert IRIS_LEGACY_SHA in source and IRIS_COLOROS17_SHA in source
+    assert 'digest not in ALLOWED_FW_SHA256' in source
+
+    import ast
+    tree = ast.parse(source, filename=str(BUILD_IRIS))
+    whitelist = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id == 'ALLOWED_FW_SHA256':
+                whitelist = {ast.literal_eval(elt) for elt in node.value.args[0].elts}
+    assert whitelist == {IRIS_LEGACY_SHA, IRIS_COLOROS17_SHA}, whitelist
+
+    # Kernel-side validator must whitelist the same two digests with the same size.
+    inputs = IRIS_INPUTS_H.read_text(encoding='utf-8')
+    fw_c = IRIS_FW_C.read_text(encoding='utf-8')
+    assert 'TB520FU_IRIS_FILE_BYTES    2339528u' in inputs
+    for macro, expected in (('TB520FU_IRIS_SHA256_LEGACY', IRIS_LEGACY_SHA),
+                            ('TB520FU_IRIS_SHA256_COLOROS17', IRIS_COLOROS17_SHA)):
+        m = re.search(r'#define ' + macro + r' \{([^}]+)\}', inputs)
+        assert m, f'missing {macro}'
+        byte_values = [int(x, 16) for x in re.findall(r'0x[0-9a-fA-F]{2}', m.group(1))]
+        assert len(byte_values) == 32
+        assert bytes(byte_values).hex() == expected, macro
+        assert macro in fw_c
+    assert 'TB520FU_IRIS_SHA256_LEGACY,' in fw_c and 'TB520FU_IRIS_SHA256_COLOROS17,' in fw_c
+
+    # Exercise assemble_firmware_blob() directly: accepts both hashes at 2339528 B,
+    # rejects unknown hash and wrong size.
+    import importlib.util
+    with tempfile.TemporaryDirectory(prefix='tb520fu-iris-test-') as tmp:
+        root = Path(tmp)
+        # Two synthetic 2339528-byte images whose real SHA-256 values are substituted
+        # into a temporary copy of build-tb520fu-iris.py so the whitelist logic is
+        # exercised end-to-end without embedding proprietary firmware blobs.
+        iris_src = source.replace(IRIS_LEGACY_SHA, 'a' * 64).replace(IRIS_COLOROS17_SHA, 'b' * 64)
+        iris_harness = root / 'build-tb520fu-iris.py'
+        iris_harness.write_text(iris_src, encoding='utf-8')
+        spec = importlib.util.spec_from_file_location('build_tb520fu_iris_under_test', iris_harness)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for label, digest in (('legacy', IRIS_LEGACY_SHA), ('coloros17', IRIS_COLOROS17_SHA),
+                              ('unknown', 'f' * 64)):
+            fw = root / f'vpu33_4v-{label}.mbn'
+            fw.write_bytes(bytes([{'legacy': 0xaa, 'coloros17': 0xbb, 'unknown': 0xcc}[label]]) * IRIS_FW_SIZE)
+            real_sha = hashlib.sha256(fw.read_bytes()).hexdigest()
+            if label != 'unknown':
+                iris_src = iris_src.replace({'legacy': 'a' * 64, 'coloros17': 'b' * 64}[label], real_sha)
+                iris_harness.write_text(iris_src, encoding='utf-8')
+                spec = importlib.util.spec_from_file_location('build_tb520fu_iris_under_test', iris_harness)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+            rec = {'arguments': [str(root / 'no-compiler'), '-c'], 'directory': str(root)}
+            if label == 'unknown':
+                try:
+                    module.assemble_firmware_blob(rec, fw, root)
+                except SystemExit as e:
+                    assert 'Unexpected lapis Iris33 firmware' in str(e)
+                else:
+                    raise AssertionError('unknown hash accepted')
+            else:
+                # Accepted by the hash whitelist: fails only when invoking the dummy compiler.
+                try:
+                    module.assemble_firmware_blob(rec, fw, root)
+                except (FileNotFoundError, OSError, subprocess.SubprocessError):
+                    pass
+                else:
+                    raise AssertionError('expected dummy compiler invocation after hash check')
+                assert (root / 'LapisIrisFirmwareBlob.S').is_file()
+        # Wrong size with an otherwise whitelisted hash payload must still be rejected.
+        bad_size = root / 'vpu33_4v-short.mbn'
+        bad_size.write_bytes(b'\xaa' * (IRIS_FW_SIZE - 1))
+        try:
+            module.assemble_firmware_blob({'arguments': ['/bin/true', '-c'], 'directory': str(root)}, bad_size, root)
+        except SystemExit as e:
+            assert 'Unexpected lapis Iris33 firmware' in str(e)
+        else:
+            raise AssertionError('short firmware accepted')
+    print('L2 PASS: Iris33 vpu33_4v.mbn dual-whitelist (legacy + ColorOS 17), size 2339528, unknown rejected')
+
+
 if __name__ == '__main__':
     test_r1()
     test_r2()
     test_r3()
-    print('adsp dynamic size R1-R3 offline tests passed')
+    test_l2_iris_hash_whitelist()
+    print('adsp dynamic size + iris whitelist R1-R3/L2 offline tests passed')

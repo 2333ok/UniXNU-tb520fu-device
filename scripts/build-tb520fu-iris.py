@@ -16,7 +16,10 @@ import sys
 import tempfile
 
 EXPECTED_FW_SIZE = 2339528
-EXPECTED_FW_SHA256 = 'e8903737271d2f93fc45c7104608194c65b5ac016e98b74d78a893da1dad69bc'
+ALLOWED_FW_SHA256 = frozenset({
+    'e8903737271d2f93fc45c7104608194c65b5ac016e98b74d78a893da1dad69bc',  # old ZUI base dump
+    'c012ba63389e7340fa3947da458e6052b9f7708c35344c8e4a6c3faaee2f3ee3',  # ColorOS 17
+})
 
 
 def sha(path):
@@ -108,7 +111,7 @@ def compile_command(record, source, output, includes, extra):
 def assemble_firmware_blob(c_rec, fw_path, out_dir):
     blob = fw_path.read_bytes()
     digest = hashlib.sha256(blob).hexdigest()
-    if len(blob) != EXPECTED_FW_SIZE or digest != EXPECTED_FW_SHA256:
+    if len(blob) != EXPECTED_FW_SIZE or digest not in ALLOWED_FW_SHA256:
         raise SystemExit(
             f'Unexpected lapis Iris33 firmware at {fw_path}: '
             f'size={len(blob)} sha256={digest}'
@@ -274,7 +277,7 @@ def main():
     (out_dir / 'report.json').write_text(json.dumps({
         'archive': str(archive),
         'archive_sha256': digest,
-        'firmware_sha256': EXPECTED_FW_SHA256,
+        'firmware_sha256': digest,
         'objects_sha256': {o.name: sha(o) for o in objects},
     }, indent=2) + '\n')
 

@@ -21,7 +21,10 @@ static int read_image(void *ctx, uint64_t offset, void *dest, size_t size)
 
 int tb520fu_iris_read_firmware(struct Tb520fuIrisFirmware *fw)
 {
-    static const uint8_t expected[] = TB520FU_IRIS_SHA256;
+    static const uint8_t allowed[][32] = {
+        TB520FU_IRIS_SHA256_LEGACY,
+        TB520FU_IRIS_SHA256_COLOROS17,
+    };
     if (!fw) return EINVAL;
     bzero(fw, sizeof(*fw));
     if (lapis_iris_firmware_size != TB520FU_IRIS_FILE_BYTES) return EFTYPE;
@@ -31,7 +34,11 @@ int tb520fu_iris_read_firmware(struct Tb520fuIrisFirmware *fw)
     SHA256_Init(&hash);
     SHA256_Update(&hash, lapis_iris_firmware, TB520FU_IRIS_FILE_BYTES);
     SHA256_Final(digest, &hash);
-    if (memcmp(expected, digest, sizeof(digest))) return EFTYPE;
+    int matched = 0;
+    for (unsigned i = 0; i < sizeof allowed / sizeof allowed[0]; ++i) {
+        matched |= !memcmp(allowed[i], digest, sizeof(digest));
+    }
+    if (!matched) return EFTYPE;
 
     fw->file = lapis_iris_firmware;
     if (qcom_mdt_parse(&fw->image, TB520FU_IRIS_FILE_BYTES, read_image, (void *)fw->file) ||
